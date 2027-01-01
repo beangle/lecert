@@ -1,0 +1,21 @@
+# lecert configuration. Keep this file 0640 root:root.
+# Aliyun ECS credentials are provided by the instance RAM role, not here.
+
+domain = example.com
+wildcard = true
+email = admin@example.com
+provider = alidns
+
+lego = lego
+lego_path = /etc/lecert/lego
+
+# Optional; defaults to <lego_path>/certificates/<domain>.crt and .key.
+# cert_file = /etc/lecert/lego/certificates/example.com.crt
+# key_file = /etc/lecert/lego/certificates/example.com.key
+
+haproxy = haproxy
+haproxy_config = /etc/haproxy/haproxy.cfg
+haproxy_cert = /etc/haproxy/certs/example.com.pem
+reload_command = systemctl reload haproxy
+
+renew_days = 30
