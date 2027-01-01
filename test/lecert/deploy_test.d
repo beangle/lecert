@@ -16,42 +16,173 @@
 
 module test.lecert.deploy_test;
 
-import lecert.config;
-import lecert.deploy;
+import lecert.config : Config;
+import lecert.deploy : DeployException, deploy;
+import lecert.state : digestOf, readReloadDigest, writeReloadDigest;
+import test.lecert.testutil : TestEnv, makeCert, requireOpenssl, requireShell, shellPath;
 
 import std.algorithm : canFind;
-import std.file : exists, mkdirRecurse, readText, rmdirRecurse, tempDir, write;
-import std.path : buildPath, dirName;
-import std.uuid : randomUUID;
+import std.file : exists, readText, remove, write;
+import std.path : buildPath;
 
-@("deploy merges key and chain and is idempotent") unittest {
-  auto root = buildPath(tempDir, "lecert-deploy-" ~ randomUUID().toString());
-  mkdirRecurse(root);
-  scope (exit) if (exists(root)) rmdirRecurse(root);
+version (Posix) {
+  import core.sys.posix.sys.stat : stat, stat_t;
+  import std.string : toStringz;
+}
 
-  auto keyFile = buildPath(root, "lego", "certificates", "example.com.key");
-  auto certFile = buildPath(root, "lego", "certificates", "example.com.crt");
-  mkdirRecurse(dirName(keyFile));
-  write(keyFile, "-----BEGIN PRIVATE KEY-----\nkey\n-----END PRIVATE KEY-----\n");
-  write(certFile, "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n");
+@("deploy merges key and chain, is idempotent and enforces the PEM mode") unittest {
+  if (!requireOpenssl("deploy") || !requireShell("deploy"))
+    return;
+  auto env = TestEnv(["example.com", "*.example.com"]);
+  scope (exit) env.cleanup();
 
-  auto configFile = buildPath(root, "haproxy.cfg");
-  write(configFile, "global\n");
-  auto pemFile = buildPath(root, "certs", "example.com.pem");
-
-  Config cfg;
-  cfg.keyFile = keyFile;
-  cfg.certFile = certFile;
-  cfg.haproxy = "/bin/true";
-  cfg.haproxyConfig = configFile;
-  cfg.haproxyCert = pemFile;
-  cfg.reloadCommand = "true";
-
-  auto first = deploy(cfg);
+  auto first = deploy(env.cfg);
   assert(first.changed);
-  assert(readText(pemFile).canFind("PRIVATE KEY-----"));
-  assert(readText(pemFile).canFind("CERTIFICATE-----"));
+  assert(first.reloaded);
+  assert(readText(env.haproxyCert).canFind("PRIVATE KEY-----"));
+  assert(readText(env.haproxyCert).canFind("CERTIFICATE-----"));
+  version (Posix) {
+    stat_t st;
+    assert(stat(toStringz(env.haproxyCert), &st) == 0);
+    assert((st.st_mode & 0x1FF) == 0x180);
+  }
 
-  auto second = deploy(cfg);
+  auto second = deploy(env.cfg);
   assert(!second.changed);
+  assert(!second.reloaded);
+  assert(readReloadDigest(env.cfg) == digestOf(readText(env.haproxyCert)));
+}
+
+@("deploy recovers a missing reload when reload state is lost") unittest {
+  if (!requireOpenssl("deploy reload recovery") || !requireShell("deploy reload recovery"))
+    return;
+  auto env = TestEnv(["example.com"]);
+  scope (exit) env.cleanup();
+  assert(deploy(env.cfg).reloaded);
+
+  auto counter = buildPath(env.root, "reload.count");
+  env.cfg.reloadCommand = "echo x >> " ~ shellPath(counter);
+  env.cfg.healthCommand = "true";
+  assert(!deploy(env.cfg).reloaded);
+  assert(!exists(counter));
+
+  // 模拟进程在 rename 与 reload 之间退出：PEM 已就位但 reload 摘要未记录。
+  remove(env.cfg.reloadStateFile);
+  auto recovered = deploy(env.cfg);
+  assert(!recovered.changed);
+  assert(recovered.reloadRecovered);
+  assert(recovered.reloaded);
+  assert(exists(counter));
+}
+
+@("empty reload_command reports reloaded=false") unittest {
+  if (!requireOpenssl("deploy without reload") || !requireShell("deploy without reload"))
+    return;
+  auto env = TestEnv(["example.com"]);
+  scope (exit) env.cleanup();
+  env.cfg.reloadCommand = "";
+  env.cfg.healthCommand = "";
+
+  auto result = deploy(env.cfg);
+  assert(result.changed);
+  assert(!result.reloaded);
+  assert(readReloadDigest(env.cfg) == digestOf(readText(env.haproxyCert)));
+  assert(!deploy(env.cfg).reloaded);
+}
+
+@("deploy rolls back PEM when haproxy -c fails") unittest {
+  if (!requireOpenssl("deploy rollback check") || !requireShell("deploy rollback check"))
+    return;
+  auto env = TestEnv(["example.com"]);
+  scope (exit) env.cleanup();
+  assert(deploy(env.cfg).changed);
+  auto previous = readText(env.haproxyCert);
+
+  makeCert(env.keyFile, env.certFile, ["example.com"], 60);
+  env.cfg.haproxy = "false";
+  assertThrowsDeploy(env.cfg);
+  assert(readText(env.haproxyCert) == previous);
+}
+
+@("deploy rolls back PEM when reload fails") unittest {
+  if (!requireOpenssl("deploy rollback reload") || !requireShell("deploy rollback reload"))
+    return;
+  auto env = TestEnv(["example.com"]);
+  scope (exit) env.cleanup();
+  assert(deploy(env.cfg).changed);
+  auto previous = readText(env.haproxyCert);
+
+  makeCert(env.keyFile, env.certFile, ["example.com"], 60);
+  env.cfg.reloadCommand = "false";
+  assertThrowsDeploy(env.cfg);
+  assert(readText(env.haproxyCert) == previous);
+}
+
+@("deploy rejects a SAN change, a key mismatch and a non-PEM chain") unittest {
+  if (!requireOpenssl("deploy preflight") || !requireShell("deploy preflight"))
+    return;
+  auto env = TestEnv(["example.com"]);
+  scope (exit) env.cleanup();
+
+  // SAN 变化
+  makeCert(env.keyFile, env.certFile, ["other.example.com"], 60);
+  assertThrowsDeploy(env.cfg);
+
+  // 私钥不匹配
+  makeCert(env.keyFile, env.certFile, ["example.com"], 60);
+  auto otherRoot = buildPath(env.root, "other");
+  makeCert(buildPath(otherRoot, "k.pem"), buildPath(otherRoot, "c.pem"), ["example.com"], 60);
+  write(env.keyFile, readText(buildPath(otherRoot, "k.pem")));
+  assertThrowsDeploy(env.cfg);
+
+  // 证书链不是 PEM
+  makeCert(env.keyFile, env.certFile, ["example.com"], 60);
+  write(env.certFile, "not a certificate\n");
+  assertThrowsDeploy(env.cfg);
+}
+
+@("deploy rejects a missing haproxy config file") unittest {
+  if (!requireOpenssl("deploy missing config") || !requireShell("deploy missing config"))
+    return;
+  auto env = TestEnv(["example.com"]);
+  scope (exit) env.cleanup();
+
+  env.cfg.haproxyConfigs = [buildPath(env.root, "missing.cfg")];
+  assertThrowsDeploy(env.cfg);
+}
+
+@("deploy still works when the certificate is inside the renewal window") unittest {
+  if (!requireOpenssl("deploy due certificate") || !requireShell("deploy due certificate"))
+    return;
+  // 20 天有效的证书 + renew_days=30：证书仍然可用，必须允许部署。
+  auto env = TestEnv(["example.com"], 20);
+  scope (exit) env.cleanup();
+
+  auto result = deploy(env.cfg);
+  assert(result.changed);
+  assert(result.reloaded);
+}
+
+@("deploy enforces the command timeout") unittest {
+  if (!requireOpenssl("deploy timeout") || !requireShell("deploy timeout"))
+    return;
+  auto env = TestEnv(["example.com"]);
+  scope (exit) env.cleanup();
+  env.cfg.reloadCommand = "sleep 5";
+  env.cfg.reloadTimeout = 1;
+  bool failed;
+  try
+    deploy(env.cfg);
+  catch (DeployException e)
+    failed = e.msg.canFind("timed out");
+  assert(failed);
+}
+
+private void assertThrowsDeploy(const ref Config cfg) {
+  bool failed;
+  try
+    deploy(cfg);
+  catch (DeployException)
+    failed = true;
+  assert(failed, "expected deploy to fail");
 }

@@ -1,5 +1,6 @@
 {
   "name": "lecert",
+  "version": "0.2.0",
   "description": "Let's Encrypt certificate orchestration for HAProxy, powered by lego",
   "license": "GPLv3",
   "authors": ["chaostone"],
@@ -9,10 +10,12 @@
     "ldc": ">=1.32.0"
   },
   "sourcePaths": ["src"],
+  "stringImportPaths": ["."],
   "mainSourceFile": "src/lecert/main.d",
   "targetType": "executable",
   "targetPath": "target",
   "targetName": "lecert",
+  "dflags-windows": ["-Llegacy_stdio_definitions.lib"],
   "configurations": [
     {
       "name": "executable",
@@ -22,7 +25,7 @@
       "name": "unittest",
       "targetType": "executable",
       "sourcePaths": ["src", "test"],
-      "importPaths": ["src", "test"]
+      "excludeSourceFiles": ["src/lecert/main.d"]
     }
   ]
 }
