@@ -4,6 +4,7 @@ Description=Daily lecert renewal check
 [Timer]
 OnCalendar=daily
 RandomizedDelaySec=1h
+AccuracySec=1min
 Persistent=true
 
 [Install]

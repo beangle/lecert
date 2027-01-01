@@ -1,0 +1,6 @@
+[Unit]
+Description=Report lecert renewal failure for %i
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'logger -t lecert "renewal failed for %i: $(systemctl show -p Result -p StatusText lecert-renew@%i.service | tr "\n" " ")"; status_file="/etc/lecert/%i.status"; test -f "$status_file" && logger -t lecert "$(cat "$status_file")"'
