@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dlang-community/setup-dlang@v2
+        with:
+          compiler: ldc
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y haproxy openssl systemd python3
+          openssl version
+      - name: Unit tests and local end-to-end verification
+        run: scripts/verify-local.sh
+      - name: Verify real HAProxy configuration check
+        run: |
+          tmp="$(mktemp -d)"
+          cat > "$tmp/lego" <<'FAKELEGO'
+          #!/usr/bin/env bash
+          echo "lego version 4.35.2 linux/amd64"
+          FAKELEGO
+          chmod +x "$tmp/lego"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+            -keyout "$tmp/site.key" -out "$tmp/site.crt" -days 1 -subj "/CN=example.com" \
+            -addext "subjectAltName=DNS:example.com" 2>/dev/null
+          cat "$tmp/site.key" "$tmp/site.crt" > "$tmp/site.pem"
+          cat > "$tmp/haproxy.cfg" <<EOF
+          global
+              maxconn 100
+          defaults
+              mode http
+          frontend fe
+              bind 127.0.0.1:8443 ssl crt "$tmp/site.pem"
+              default_backend be
+          backend be
+              server s1 127.0.0.1:8080
+          EOF
+          haproxy -c -f "$tmp/haproxy.cfg"
+          cat > "$tmp/lecert.conf" <<EOF
+          domain = example.com
+          email = admin@example.com
+          lego = $tmp/lego
+          lego_path = $tmp/lego-path
+          haproxy = haproxy
+          haproxy_config = $tmp/haproxy.cfg
+          haproxy_cert = $tmp/site.pem
+          reload_command = true
+          health_command = true
+          EOF
+          ./target/lecert --config "$tmp/lecert.conf" doctor
+      - name: Verify systemd units
+        run: |
+          sudo install -Dm755 target/lecert /usr/local/bin/lecert
+          sudo install -Dm640 lecert.conf.example /etc/lecert/lecert.conf
+          sudo install -Dm644 systemd/*.service systemd/*.timer /etc/systemd/system/
+          systemd-analyze verify /etc/systemd/system/lecert-renew.service \
+            /etc/systemd/system/lecert-fail.service /etc/systemd/system/lecert-fail@.service \
+            /etc/systemd/system/lecert-renew.timer /etc/systemd/system/lecert-renew@.service \
+            /etc/systemd/system/lecert-renew@.timer
