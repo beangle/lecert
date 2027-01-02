@@ -18,7 +18,6 @@ module lecert.state;
 
 import lecert.config : Config;
 import lecert.io : readFileIfExists, secureWrite;
-import lecert.proc : lookupGid, lookupUid;
 
 import std.array : join;
 import std.conv : to;
@@ -36,7 +35,7 @@ struct StatusRecord {
   bool lastResultOk;
   long certDaysLeft;
   bool certValid;
-  bool reloadDigestMatch;
+  bool deployDigestMatch;
   string notAfter;
   string[] sans;
 }
@@ -51,15 +50,15 @@ string digestOf(string content) {
   return hex.idup;
 }
 
-/// 最近一次成功 reload 对应的 PEM 摘要；不存在时为空串。
-string readReloadDigest(const Config cfg) {
-  auto lines = readFileIfExists(cfg.reloadStateFile).splitLines;
+/// 最近一次成功执行部署钩子时的 PEM 摘要；不存在时为空串。
+string readDeployDigest(const Config cfg) {
+  auto lines = readFileIfExists(cfg.deployDigestFile).splitLines;
   return lines.length ? strip(lines[0]) : "";
 }
 
-/// 记录已成功加载的 PEM 摘要。
-void writeReloadDigest(const Config cfg, string digest) {
-  secureWrite(cfg.reloadStateFile, digest ~ "\n", -1, -1, 0x180);
+/// 记录已成功部署的 PEM 摘要（固定 0600）。
+void writeDeployDigest(const Config cfg, string digest) {
+  secureWrite(cfg.deployDigestFile, digest ~ "\n", -1, -1, 0x180);
 }
 
 /// 读取状态文件；不存在或格式错误时返回空记录。
@@ -80,7 +79,7 @@ StatusRecord readStatus(const Config cfg) {
     case "last_result_ok": rec.lastResultOk = value == "true"; break;
     case "cert_days_left": rec.certDaysLeft = parseLong(value); break;
     case "cert_valid": rec.certValid = value == "true"; break;
-    case "reload_digest_match": rec.reloadDigestMatch = value == "true"; break;
+    case "deploy_digest_match": rec.deployDigestMatch = value == "true"; break;
     case "not_after": rec.notAfter = value; break;
     case "sans":
       if (value.length)
@@ -92,7 +91,7 @@ StatusRecord readStatus(const Config cfg) {
   return rec;
 }
 
-/// 原子写入状态文件（默认 0600，可用 status_owner/status_group/status_mode 调整）。
+/// 原子写入状态文件（固定 0600 root）。
 void writeStatus(const Config cfg, const ref StatusRecord rec) {
   auto text = "last_success_unix=" ~ rec.lastSuccessUnix.to!string ~ "\n"
       ~ "last_failure_unix=" ~ rec.lastFailureUnix.to!string ~ "\n"
@@ -101,12 +100,10 @@ void writeStatus(const Config cfg, const ref StatusRecord rec) {
       ~ "last_error=" ~ sanitize(rec.lastError) ~ "\n"
       ~ "cert_days_left=" ~ rec.certDaysLeft.to!string ~ "\n"
       ~ "cert_valid=" ~ (rec.certValid ? "true" : "false") ~ "\n"
-      ~ "reload_digest_match=" ~ (rec.reloadDigestMatch ? "true" : "false") ~ "\n"
+      ~ "deploy_digest_match=" ~ (rec.deployDigestMatch ? "true" : "false") ~ "\n"
       ~ "not_after=" ~ rec.notAfter ~ "\n"
       ~ "sans=" ~ rec.sans.join(",") ~ "\n";
-  auto uid = cfg.statusOwner.length ? lookupUid(cfg.statusOwner, "status_owner") : -1;
-  auto gid = cfg.statusGroup.length ? lookupGid(cfg.statusGroup, "status_group") : -1;
-  secureWrite(cfg.statusFile, text, uid, gid, cfg.statusMode);
+  secureWrite(cfg.statusFile, text, -1, -1, 0x180);
 }
 
 /// 当前 Unix 秒（UTC）。

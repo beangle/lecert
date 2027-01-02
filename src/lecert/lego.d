@@ -17,7 +17,7 @@
 module lecert.lego;
 
 import lecert.config : Config;
-import lecert.proc : isRoot, runCommand;
+import lecert.proc : CommandResult, ProcessRunnerException, isRoot, runCommand;
 
 import core.time : seconds;
 import std.algorithm : canFind, startsWith;
@@ -32,6 +32,9 @@ version (Posix) {
   import core.sys.posix.unistd : close;
   import std.string : toStringz;
 }
+
+/// PATH 中的 lego 命令名；安装位置由 PATH 决定，不再作为配置项。
+enum legoCommand = "lego";
 
 /// lego 执行失败：保留 lego 的退出码，便于 systemd 和调用方判断。
 class LegoException : Exception {
@@ -51,38 +54,49 @@ void ensureLegoPath(const Config cfg) {
   version (Posix) {
     stat_t st;
     if (lstat(toStringz(cfg.legoPath), &st) != 0)
-      throw new LegoException("cannot stat lego_path: " ~ cfg.legoPath);
+      throw new LegoException("cannot stat the lego state directory: " ~ cfg.legoPath);
     if (!S_ISDIR(st.st_mode))
-      throw new LegoException("lego_path is not a real directory: " ~ cfg.legoPath);
+      throw new LegoException("lego state path is not a real directory: " ~ cfg.legoPath);
     if (isRoot() && st.st_uid != 0)
-      throw new LegoException("lego_path must be owned by root: " ~ cfg.legoPath);
+      throw new LegoException("the lego state directory must be owned by root: " ~ cfg.legoPath);
     auto fd = open(toStringz(cfg.legoPath), O_RDONLY | O_CLOEXEC);
     if (fd < 0)
-      throw new LegoException("cannot open lego_path: " ~ cfg.legoPath);
+      throw new LegoException("cannot open the lego state directory: " ~ cfg.legoPath);
     scope (exit) close(fd);
     if (fchmod(fd, cast(mode_t) 0x1C0) != 0)
-      throw new LegoException("cannot set lego_path to 0700: " ~ cfg.legoPath);
+      throw new LegoException("cannot set the lego state directory to 0700: " ~ cfg.legoPath);
   }
 }
 
-/// 校验 lego 主版本为 4.x；lego 5.x 的命令行不兼容。
-void checkLegoVersion(const Config cfg) {
-  auto result = runCommand([cfg.lego, "--version"], cfg.legoTimeout.seconds);
+/**
+ * 校验证书签发依赖的 lego：先确认 PATH 中存在 `lego`，再确认主版本为 4.x
+ * （lego 5.x 的命令行不兼容）。返回版本号，供 `doctor` 展示。
+ */
+string checkLegoVersion(const Config cfg) {
+  CommandResult result;
+  try
+    result = runCommand([legoCommand, "--version"], cfg.legoTimeout.seconds);
+  catch (ProcessRunnerException e)
+    throw new LegoException("lego not found in PATH: " ~ e.msg
+        ~ "; install lego 4.x (https://go-acme.github.io/lego/)");
   if (result.timedOut)
     throw new LegoException("lego --version timed out after "
         ~ cfg.legoTimeout.to!string ~ "s");
   if (result.status != 0)
-    throw new LegoException("lego --version failed: " ~ result.output.strip);
-  checkLegoVersionText(result.output);
+    throw new LegoException("lego --version failed: " ~ result.output.strip
+        ~ "; install lego 4.x");
+  return checkLegoVersionText(result.output);
 }
 
 /// 校验 `lego --version` 输出对应的主版本（纯函数，便于各平台测试）。
-void checkLegoVersionText(string output) {
+string checkLegoVersionText(string output) {
   auto versionText = legoVersion(output);
   auto major = versionText.split(".")[0];
   if (major != "4")
     throw new LegoException("lego 4.x required, found " ~ versionText
-        ~ " (lego 5.x changed the CLI)");
+        ~ " (lego 5.x changed the CLI); install lego 4.x and make sure it comes "
+        ~ "first in PATH");
+  return versionText;
 }
 
 /**
@@ -126,19 +140,16 @@ int runLego(const Config cfg, bool renew, bool forceCertDomains = false) {
 
 /// 构造 lego 命令行；独立成函数以便测试续期参数不会漏掉域名和 challenge。
 string[] buildLegoArgs(const Config cfg, bool renew, bool forceCertDomains = false) {
-  string[] args = [cfg.lego, "--path", cfg.legoPath,
+  string[] args = [legoCommand, "--path", cfg.legoPath,
       "--email", cfg.email, "--dns", cfg.provider, "--accept-tos"];
   if (cfg.legoServer.length)
     args ~= ["--server", cfg.legoServer];
   args ~= ["-d", cfg.primaryDomain];
   if (cfg.wildcard)
     args ~= ["-d", cfg.wildcardDomain];
-  foreach (domain; cfg.extraDomains)
-    if (domain != cfg.primaryDomain && domain != cfg.wildcardDomain)
-      args ~= ["-d", domain];
   if (renew) {
     args ~= ["renew", "--days", cfg.renewDays.to!string, "--no-random-sleep"];
-    if (forceCertDomains || cfg.forceCertDomains)
+    if (forceCertDomains)
       args ~= "--force-cert-domains";
   } else {
     args ~= "run";

@@ -19,14 +19,13 @@ module lecert.main;
 import lecert.cert : CertException, CertInfo, ensureOpenssl, inspectCertificate,
     isDueForRenewal;
 import lecert.config : Config, ConfigException, loadConfig;
-import lecert.deploy : DeployException, DeployResult, checkHaproxy, deploy;
+import lecert.deploy : DeployException, DeployResult, deploy, deployHooks;
 import lecert.io : readFileIfExists;
 import lecert.lego : LegoException, checkLegoVersion, ensureLegoPath, runLego;
 import lecert.lock : LockException, RunLock;
-import lecert.state : StatusRecord, digestOf, nowUnix, readReloadDigest, readStatus,
+import lecert.state : StatusRecord, digestOf, nowUnix, readDeployDigest, readStatus,
     writeStatus;
 
-import core.time : seconds;
 import std.array : join;
 import std.conv : to;
 import std.datetime : UTC;
@@ -34,7 +33,7 @@ import std.file : exists;
 import std.getopt : GetOptException, getopt;
 import std.process : environment;
 import std.stdio : stderr, stdout, writeln;
-import std.string : indexOf, strip;
+import std.string : indexOf;
 
 private immutable defaultConfig = "/etc/lecert/lecert.conf";
 
@@ -65,11 +64,14 @@ private void usage() {
   writeln("Commands:");
   writeln("  apply    Request a new certificate only when no valid one exists, then deploy it");
   writeln("  renew    Renew the certificate if due, then deploy it");
-  writeln("  deploy   Merge the current key/chain and reload HAProxy if needed");
-  writeln("  status   Show certificate diagnostics and reload state");
-  writeln("  doctor   Run full diagnostics including lego version and HAProxy check");
+  writeln("  deploy   Merge the current key/chain and run the deploy hooks if needed");
+  writeln("  status   Show certificate, deploy state and hook diagnostics");
+  writeln("  doctor   Run full diagnostics including the tool versions");
   writeln("  version  Print version");
   writeln();
+  writeln("Deployed PEM:  <config dir>/live/<domain>.pem");
+  writeln("Deploy hooks:  <config dir>/renewal-hooks/*.sh");
+  writeln("Requires:      openssl 3.0+ and lego 4.x in PATH");
   writeln("Default config: " ~ defaultConfig ~ " (or $LECERT_CONFIG)");
 }
 
@@ -133,26 +135,36 @@ private int run(const Config cfg, string command, bool forceCertDomains) {
   switch (command) {
   case "status":
   case "doctor":
-    return runDiagnostics(cfg, command == "doctor");
   case "deploy":
   case "apply":
   case "renew":
-    return runModifying(cfg, command, forceCertDomains);
+    break;
   default:
     stderr.writeln("lecert: unknown command: " ~ command);
     usage();
     return 2;
   }
+
+  // 启动预检查：openssl 3.0+ 与 lego 4.x 都必须能从 PATH 运行。
+  auto opensslVersion = ensureOpenssl(cfg);
+  auto legoVersion = checkLegoVersion(cfg);
+
+  switch (command) {
+  case "status":
+  case "doctor":
+    return runDiagnostics(cfg, command == "doctor", opensslVersion, legoVersion);
+  default:
+    return runModifying(cfg, command, forceCertDomains);
+  }
 }
 
 /**
- * 修改类命令：先探测 openssl，再取互斥锁，最后执行并记录状态。
+ * 修改类命令：先取互斥锁，再执行并记录状态。
  *
  * 只有这些命令会更新 `last_success_unix`/`last_failure_unix`，
  * 避免手工执行 `status` 时把失败记录冲掉。
  */
 private int runModifying(const Config cfg, string command, bool forceCertDomains) {
-  ensureOpenssl(cfg);
   auto lock = RunLock(cfg.lockFile);
   int code;
   try {
@@ -197,12 +209,11 @@ private int executeModifying(const Config cfg, string command, bool forceCertDom
 
 private void ensureLego(const Config cfg, bool renew, bool forceCertDomains) {
   ensureLegoPath(cfg);
-  checkLegoVersion(cfg);
   runLego(cfg, renew, forceCertDomains);
 }
 
-private int runDiagnostics(const Config cfg, bool deep) {
-  ensureOpenssl(cfg);
+private int runDiagnostics(const Config cfg, bool deep, string opensslVersion,
+    string legoVersion) {
   auto info = inspectCertificate(cfg);
   printStatus(cfg, info);
 
@@ -212,33 +223,20 @@ private int runDiagnostics(const Config cfg, bool deep) {
     warnings ~= "certificate is due for renewal within " ~ cfg.renewDays.to!string
         ~ " days; run 'renew'";
 
-  bool digestMatch = reloadInSync(cfg);
-  if (exists(cfg.haproxyCert)) {
-    auto loaded = readReloadDigest(cfg);
-    writeln("reload digest:  " ~ (loaded.length ? loaded : "(none)"));
-    writeln("reload state:   " ~ (digestMatch ? "in sync" : "out of sync"));
+  bool digestMatch = deployInSync(cfg);
+  if (exists(cfg.pemFile)) {
+    auto loaded = readDeployDigest(cfg);
+    writeln("deploy digest:  " ~ (loaded.length ? loaded : "(none)"));
+    writeln("deploy state:   " ~ (digestMatch ? "in sync" : "out of sync"));
     if (!digestMatch)
-      problems ~= "HAProxy reload digest out of sync; run 'deploy'";
+      problems ~= "deployed PEM digest out of sync; run 'deploy'";
   } else {
-    problems ~= "haproxy PEM not found: " ~ cfg.haproxyCert;
-  }
-
-  try {
-    checkHaproxy(cfg);
-    writeln("haproxy check:  ok");
-  } catch (Exception e) {
-    writeln("haproxy check:  FAILED");
-    problems ~= e.msg;
+    problems ~= "deployed PEM not found: " ~ cfg.pemFile;
   }
 
   if (deep) {
-    try {
-      checkLegoVersion(cfg);
-      writeln("lego version:   ok (4.x)");
-    } catch (Exception e) {
-      writeln("lego version:   FAILED");
-      problems ~= e.msg;
-    }
+    writeln("openssl:        " ~ opensslVersion);
+    writeln("lego version:   " ~ legoVersion ~ " (ok, 4.x)");
   }
 
   auto rec = readStatus(cfg);
@@ -252,7 +250,7 @@ private int runDiagnostics(const Config cfg, bool deep) {
   rec.certValid = info.valid;
   rec.notAfter = info.notAfter;
   rec.sans = info.sans;
-  rec.reloadDigestMatch = digestMatch;
+  rec.deployDigestMatch = digestMatch;
   saveStatus(cfg, rec);
 
   foreach (warningText; warnings)
@@ -276,7 +274,7 @@ private void recordStatus(const Config cfg, bool ok, string error) {
   } catch (Exception) {
     // 证书暂时不可读时保留上一次的观测值。
   }
-  rec.reloadDigestMatch = reloadInSync(cfg);
+  rec.deployDigestMatch = deployInSync(cfg);
   rec.lastResultOk = ok;
   rec.lastResultUnix = nowUnix();
   if (ok) {
@@ -296,25 +294,26 @@ private void saveStatus(const Config cfg, const ref StatusRecord rec) {
     stderr.writeln("lecert: cannot write status file: " ~ e.msg);
 }
 
-/// 已部署的 PEM 是否与最近一次成功 reload 的摘要一致。
-private bool reloadInSync(const Config cfg) {
-  return exists(cfg.haproxyCert)
-      && readReloadDigest(cfg) == digestOf(readFileIfExists(cfg.haproxyCert));
+/// 已部署的 PEM 是否与最近一次成功执行钩子时的摘要一致。
+private bool deployInSync(const Config cfg) {
+  return exists(cfg.pemFile)
+      && readDeployDigest(cfg) == digestOf(readFileIfExists(cfg.pemFile));
 }
 
 private void printStatus(const Config cfg, const ref CertInfo info) {
+  auto hooks = deployHooks(cfg);
   writeln("config:         " ~ cfg.configFile);
+  writeln("instance:       " ~ cfg.instance);
   writeln("domain:         " ~ cfg.primaryDomain);
   if (cfg.wildcard)
     writeln("wildcard:       " ~ cfg.wildcardDomain);
-  if (cfg.extraDomains.length)
-    writeln("extra domains:  " ~ cfg.extraDomains.join(", "));
   writeln("provider:       " ~ cfg.provider);
   writeln("lego path:      " ~ cfg.legoPath);
   writeln("certificate:    " ~ cfg.certFile ~ (exists(cfg.certFile) ? " (present)" : " (missing)"));
   writeln("private key:    " ~ cfg.keyFile ~ (exists(cfg.keyFile) ? " (present)" : " (missing)"));
-  writeln("haproxy PEM:    " ~ cfg.haproxyCert ~ (exists(cfg.haproxyCert) ? " (present)" : " (missing)"));
-  writeln("haproxy config: " ~ cfg.haproxyConfigs.join(" "));
+  writeln("deployed PEM:   " ~ cfg.pemFile ~ (exists(cfg.pemFile) ? " (present)" : " (missing)"));
+  writeln("deploy hooks:   " ~ cfg.hooksDir
+      ~ (hooks.length ? " (" ~ hooks.length.to!string ~ " scripts)" : " (none)"));
   writeln("renew days:     " ~ cfg.renewDays.to!string);
   writeln("key pair:       " ~ (info.keyPairMatch ? "match" : "MISMATCH/unknown"));
   writeln("not before:     " ~ (info.notBefore.length ? info.notBefore : "(unknown)"));
@@ -330,12 +329,15 @@ private string formatUnix(long unixTime) {
 }
 
 private void printDeployResult(DeployResult result) {
-  if (!result.changed && result.reloadRecovered)
-    writeln("PEM unchanged; HAProxy reloaded to match deployed certificate");
-  else if (!result.changed && !result.reloaded)
-    writeln("no certificate change; HAProxy not reloaded");
-  else if (result.reloaded)
-    writeln("deployed certificate; HAProxy reloaded");
+  auto hookCount = result.hooks.to!string
+      ~ (result.hooks == 1 ? " deploy hook" : " deploy hooks");
+  if (result.hooks && !result.changed)
+    writeln("PEM unchanged; ran " ~ hookCount
+        ~ " to match the currently deployed certificate");
+  else if (result.hooks)
+    writeln("deployed certificate; ran " ~ hookCount);
+  else if (result.changed)
+    writeln("deployed certificate; no deploy hooks configured");
   else
-    writeln("deployed certificate; HAProxy reload not configured");
+    writeln("no certificate change; deploy hooks already in sync");
 }

@@ -19,18 +19,20 @@ module lecert.deploy;
 import lecert.cert : inspectCertificate;
 import lecert.config : Config;
 import lecert.io : IoException, ensureFileMode, readFileIfExists, secureWrite;
-import lecert.proc : lookupGid, lookupUid, runCommand, runShell;
-import lecert.state : digestOf, readReloadDigest, writeReloadDigest;
+import lecert.proc : runCommand;
+import lecert.state : digestOf, readDeployDigest, writeDeployDigest;
 
 import core.time : seconds;
-import std.algorithm : canFind;
+import std.algorithm : canFind, sort;
 import std.array : join;
 import std.conv : to;
-import std.file : exists, remove;
-import std.stdio : stderr;
+import std.file : SpanMode, dirEntries, exists;
+import std.path : baseName;
+import std.process : environment;
+import std.stdio : writeln;
 import std.string : strip;
 
-/// 部署失败：证书合并、HAProxy 校验或 reload 任一环节失败。
+/// 部署失败：合并 PEM、预检或执行部署钩子任一环节失败。
 class DeployException : Exception {
   this(string message) {
     super(message);
@@ -38,18 +40,18 @@ class DeployException : Exception {
 }
 
 struct DeployResult {
-  bool changed;
-  bool reloaded;
-  bool reloadRecovered;
+  bool changed;   /// 合并 PEM 的内容发生变化
+  size_t hooks;   /// 实际执行的部署钩子数量
   string digest;
 }
 
 /**
- * 合并 lego 的私钥和证书链，原子替换 HAProxy 使用的 PEM。
+ * 合并 lego 的私钥和证书链，原子替换固定位置的部署 PEM，然后执行部署钩子。
  *
- * 内容未变化时不写文件；但会比对最近一次成功 reload 的 PEM 摘要，
- * 若进程在 rename 与 reload 之间退出，则自动补 reload。变化后以安全
- * 原子写替换，`haproxy -c`、reload 或健康确认失败均恢复旧 PEM。
+ * 内容未变化时不写文件；但会比对最近一次成功执行钩子的 PEM 摘要，若进程
+ * 在 rename 与钩子之间退出，则自动补跑钩子。钩子失败时不记录摘要，下一
+ * 次运行会重试全部钩子，且不会回滚 PEM：钩子可能已经把新证书分发出去，
+ * 回滚本地文件只会让磁盘与实际服务不一致。
  *
  * 证书进入续期窗口不算部署失败：只要证书仍然有效，就必须允许重新部署。
  */
@@ -58,9 +60,6 @@ DeployResult deploy(const Config cfg) {
     throw new DeployException("private key not found: " ~ cfg.keyFile);
   if (!exists(cfg.certFile))
     throw new DeployException("certificate chain not found: " ~ cfg.certFile);
-  foreach (file; cfg.haproxyConfigs)
-    if (!exists(file))
-      throw new DeployException("haproxy config not found: " ~ file);
 
   auto key = readFileIfExists(cfg.keyFile).strip;
   auto cert = readFileIfExists(cfg.certFile).strip;
@@ -75,106 +74,89 @@ DeployResult deploy(const Config cfg) {
 
   auto combined = key ~ "\n" ~ cert ~ "\n";
   auto digest = digestOf(combined);
-  auto previous = readFileIfExists(cfg.haproxyCert);
-  auto uid = cfg.certOwner.length ? lookupUid(cfg.certOwner, "cert_owner") : -1;
-  auto gid = cfg.certGroup.length ? lookupGid(cfg.certGroup, "cert_group") : -1;
-  bool changed = combined != previous;
+  bool changed = combined != readFileIfExists(cfg.pemFile);
 
   if (changed)
-    writePem(cfg, combined, uid, gid);
-  else if (exists(cfg.haproxyCert))
-    fixPem(cfg, uid, gid);
+    writePem(cfg, combined);
+  else if (exists(cfg.pemFile))
+    fixPem(cfg);
 
-  if (readReloadDigest(cfg) == digest)
-    return DeployResult(changed, false, false, digest);
+  if (readDeployDigest(cfg) == digest)
+    return DeployResult(changed, 0, digest);
 
-  if (cfg.reloadCommand.length == 0) {
-    // 未配置 reload 命令时记录摘要，避免每次运行都误判为需要补 reload。
-    writeReload(cfg, digest);
-    return DeployResult(changed, false, false, digest);
+  auto hooks = deployHooks(cfg);
+  if (hooks.length == 0) {
+    // 没有钩子也要记录摘要：lecert 此时只负责把 PEM 放到固定位置。
+    recordDigest(cfg, digest);
+    return DeployResult(changed, 0, digest);
   }
 
-  try {
-    checkHaproxy(cfg);
-    reloadHaproxy(cfg);
-    confirmHaproxyHealthy(cfg);
-  } catch (Exception e) {
-    if (changed)
-      restore(cfg, previous, uid, gid, e.msg);
-    throw e;
-  }
-  // 走到这里 HAProxy 已经加载了新证书；写摘要失败只告警，回滚 PEM 只会制造
-  // “进程内新证书、磁盘上旧证书”的不一致。
-  writeReload(cfg, digest);
-  return DeployResult(changed, true, !changed, digest);
+  runDeployHooks(cfg, hooks);
+  // 只有全部钩子成功才记录摘要；失败时不写，保证下次重试。
+  recordDigest(cfg, digest);
+  return DeployResult(changed, hooks.length, digest);
 }
 
-private void writePem(const Config cfg, string content, int uid, int gid) {
+/// 按文件名顺序列出 `renewal-hooks/*.sh`；目录不存在时返回空列表。
+string[] deployHooks(const Config cfg) {
+  if (!exists(cfg.hooksDir))
+    return [];
+  string[] hooks;
+  foreach (entry; dirEntries(cfg.hooksDir, "*.sh", SpanMode.shallow))
+    if (!entry.isDir)
+      hooks ~= entry.name;
+  sort(hooks);
+  return hooks;
+}
+
+/**
+ * 依次执行部署钩子，并通过环境变量告知证书位置，钩子自行决定如何分发和
+ * reload（haproxy、nginx、同步到其它主机……lecert 不再内置任何集成）。
+ */
+private void runDeployHooks(const Config cfg, const string[] hooks) {
+  auto env = environment.toAA;
+  env["LECERT_CONFIG"] = cfg.configFile;
+  env["LECERT_DOMAIN"] = cfg.primaryDomain;
+  env["LECERT_DOMAINS"] = cfg.expectedDomains.join(" ");
+  env["LECERT_CERT"] = cfg.certFile;
+  env["LECERT_KEY"] = cfg.keyFile;
+  env["LECERT_PEM"] = cfg.pemFile;
+
+  foreach (hook; hooks) {
+    writeln("running deploy hook: " ~ baseName(hook));
+    auto result = runCommand([cfg.shell, hook], cfg.hookTimeout.seconds, true, env);
+    if (result.timedOut)
+      throw new DeployException("deploy hook timed out after "
+          ~ cfg.hookTimeout.to!string ~ "s: " ~ hook);
+    if (result.status != 0) {
+      auto output = result.output.strip;
+      throw new DeployException("deploy hook failed (exit " ~ result.status.to!string ~ "): "
+          ~ hook ~ (output.length ? "\n" ~ output : ""));
+    }
+  }
+}
+
+private void writePem(const Config cfg, string content) {
   try
-    secureWrite(cfg.haproxyCert, content, uid, gid, cfg.certMode);
+    secureWrite(cfg.pemFile, content, -1, -1, 0x180);
   catch (IoException e)
-    throw new DeployException("cannot write " ~ cfg.haproxyCert ~ ": " ~ e.msg);
+    throw new DeployException("cannot write " ~ cfg.pemFile ~ ": " ~ e.msg);
 }
 
-private void fixPem(const Config cfg, int uid, int gid) {
+private void fixPem(const Config cfg) {
   try
-    ensureFileMode(cfg.haproxyCert, uid, gid, cfg.certMode);
+    ensureFileMode(cfg.pemFile, -1, -1, 0x180);
   catch (IoException e)
-    throw new DeployException("cannot fix permissions of " ~ cfg.haproxyCert ~ ": " ~ e.msg);
+    throw new DeployException("cannot fix permissions of " ~ cfg.pemFile ~ ": " ~ e.msg);
 }
 
-private void writeReload(const Config cfg, string digest) {
+private void recordDigest(const Config cfg, string digest) {
   try
-    writeReloadDigest(cfg, digest);
-  catch (Exception e)
-    stderr.writeln("lecert: cannot record reload digest: " ~ e.msg);
-}
-
-/// 校验/reload/健康确认失败时恢复旧 PEM，避免留下未生效的新证书。
-private void restore(const Config cfg, string previous, int uid, int gid, string originalError) {
-  try {
-    if (previous.length)
-      secureWrite(cfg.haproxyCert, previous, uid, gid, cfg.certMode);
-    else if (exists(cfg.haproxyCert))
-      remove(cfg.haproxyCert);
-  } catch (Exception restoreError) {
-    throw new DeployException(originalError ~ "; restoring the previous PEM also failed: "
-        ~ restoreError.msg);
+    writeDeployDigest(cfg, digest);
+  catch (Exception e) {
+    // 走到这里说明钩子已经执行成功；记录摘要失败只告警，避免把一次
+    // 成功的部署报成失败（下次运行多跑一遍钩子即可）。
+    import std.stdio : stderr;
+    stderr.writeln("lecert: cannot record deploy digest: " ~ e.msg);
   }
-}
-
-/// 执行一次 `haproxy -c -f ...`，供 deploy 与 doctor 共用。
-void checkHaproxy(const Config cfg) {
-  string[] args = [cfg.haproxy, "-c"];
-  foreach (file; cfg.haproxyConfigs)
-    args ~= ["-f", file];
-  args ~= cfg.haproxyCheckArgs;
-  auto result = runCommand(args, cfg.checkTimeout.seconds);
-  if (result.timedOut)
-    throw new DeployException("haproxy config check timed out after "
-        ~ cfg.checkTimeout.to!string ~ "s");
-  if (result.status != 0)
-    throw new DeployException("haproxy config check failed:\n" ~ result.output.strip);
-}
-
-private void reloadHaproxy(const Config cfg) {
-  auto result = runShell(cfg.shell, cfg.reloadCommand, cfg.reloadTimeout.seconds);
-  if (result.timedOut)
-    throw new DeployException("haproxy reload timed out after "
-        ~ cfg.reloadTimeout.to!string ~ "s");
-  if (result.status != 0)
-    throw new DeployException("haproxy reload failed:\n" ~ result.output.strip);
-}
-
-private void confirmHaproxyHealthy(const Config cfg) {
-  // systemctl reload 返回成功只代表 reload 信号已发出，需再次确认配置与进程健康。
-  checkHaproxy(cfg);
-  if (cfg.healthCommand.length == 0)
-    return;
-  auto result = runShell(cfg.shell, cfg.healthCommand, cfg.checkTimeout.seconds);
-  if (result.timedOut)
-    throw new DeployException("haproxy health check timed out after "
-        ~ cfg.checkTimeout.to!string ~ "s");
-  if (result.status != 0)
-    throw new DeployException("haproxy is not healthy after reload:\n" ~ result.output.strip);
 }

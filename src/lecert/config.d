@@ -17,10 +17,9 @@
 module lecert.config;
 
 import std.algorithm : canFind, startsWith;
-import std.array : replace;
 import std.conv : ConvException, to;
 import std.file : exists, readText;
-import std.path : absolutePath, buildPath, dirName, expandTilde, isAbsolute;
+import std.path : absolutePath, baseName, buildPath, dirName, stripExtension;
 import std.string : indexOf, splitLines, strip, toLower;
 
 version (Posix) {
@@ -35,44 +34,64 @@ class ConfigException : Exception {
   }
 }
 
+/// 生产环境的根目录，同时也是配置文件所在目录。
+enum defaultBaseDir = "/etc/lecert";
+
+// 内部约定的超时（秒）。这些值与具体环境无关，因此不作为配置项。
+private enum legoTimeoutSeconds = 600;
+private enum checkTimeoutSeconds = 30;
+private enum hookTimeoutSeconds = 120;
+
 /**
- * `lecert` 配置。敏感凭证不放在本文件：阿里云 ECS 使用实例 RAM 角色，
- * lego 从 systemd 注入的 `ALICLOUD_RAM_ROLE` 读取；本文件只保存路径和域名。
+ * `lecert` 配置。只保留需要按环境决策的项：域名、邮箱、DNS 提供商、
+ * ACME 目录和续期窗口。外部工具不配置：`openssl`（3.0+）与 `lego`（4.x）
+ * 都从 PATH 查找，启动预检查里校验存在性与版本。
+ *
+ * 其余运行时文件由程序内部约定，全部位于配置文件所在目录（生产即
+ * `/etc/lecert`）：
+ *
+ * ---
+ * lego/                        lego 账户与证书状态（强制 0700）
+ * lego/certificates/*.crt|key  lego 签发的证书链与私钥
+ * live/<域名>.pem              部署用的“私钥+证书链”合并 PEM（0600）
+ * renewal-hooks/*.sh          部署钩子，lecert 不关心钩子把 PEM 分发给谁
+ * state/<实例>.status          监控状态
+ * state/<实例>.deploy.sha256   最近一次成功执行钩子的 PEM 摘要
+ * state/lecert.lock            修改类命令的互斥锁
+ * ---
+ *
+ * 实例名取配置文件名去掉扩展名（`/etc/lecert/lecert.conf` 即 `lecert`），
+ * 因此同一台机器上可以用 `lecert-renew@<实例>` 并存放多份证书。
+ *
+ * 敏感凭证不放在本文件：阿里云 ECS 使用实例 RAM 角色，lego 从 systemd
+ * 注入的 `ALICLOUD_RAM_ROLE` 读取；本文件只保存按环境变化的配置。
  */
 struct Config {
   string configFile;
+  string baseDir;
+  string instance;
+
+  // 需要按环境决策的配置项
   string domain;
   bool wildcard;
-  string[] extraDomains;
   string email;
   string provider;
-  string lego;
   string legoServer;
+  int renewDays;
+
+  // 以下由内部约定推导，不接受配置
   string legoPath;
-  string openssl;
   string certFile;
   string keyFile;
-  string haproxy;
-  string[] haproxyConfigs;
-  string[] haproxyCheckArgs;
-  string haproxyCert;
-  string reloadCommand;
-  string healthCommand;
+  string pemFile;
+  string hooksDir;
+  string deployDigestFile;
+  string statusFile;
+  string lockFile;
   string shell;
-  int renewDays;
   int legoTimeout;
   int checkTimeout;
-  int reloadTimeout;
-  string certOwner;
-  string certGroup;
-  int certMode;
-  string reloadStateFile;
-  string statusFile;
-  string statusOwner;
-  string statusGroup;
-  int statusMode;
-  string lockFile;
-  bool forceCertDomains;
+  int hookTimeout;
 
   /// `example.com`；配置里不允许带 `*.` 前缀。
   string primaryDomain() const {
@@ -84,19 +103,16 @@ struct Config {
     return wildcard ? "*." ~ domain : "";
   }
 
-  /// 配置期望的证书 SAN 列表（有序、去重）。
+  /// 配置期望的证书 SAN 列表：基础域名，以及启用通配符时的 `*.域名`。
   string[] expectedDomains() const {
     string[] result = [domain];
     if (wildcard)
       result ~= wildcardDomain;
-    foreach (extra; extraDomains)
-      if (!result.canFind(extra))
-        result ~= extra;
     return result;
   }
 }
 
-/// 读取并校验配置文件。相对路径按配置文件所在目录解析。
+/// 读取并校验配置文件；运行时文件布局按配置文件所在目录固定推导。
 Config loadConfig(string path) {
   auto file = absolutePath(path);
   if (!exists(file))
@@ -108,7 +124,6 @@ Config loadConfig(string path) {
   }
 
   string[string] values;
-  auto baseDir = dirName(file);
   foreach (lineNo, raw; readText(file).splitLines) {
     auto line = strip(raw);
     if (line.length == 0 || line[0] == '#' || line[0] == ';')
@@ -128,100 +143,58 @@ Config loadConfig(string path) {
 
   Config cfg;
   cfg.configFile = file;
+  cfg.baseDir = dirName(file);
+  cfg.instance = instanceName(file);
   cfg.domain = required(values, "domain", file);
   cfg.email = required(values, "email", file);
   cfg.provider = take(values, "provider", "alidns");
-  cfg.lego = take(values, "lego", "/usr/local/bin/lego");
   cfg.legoServer = take(values, "lego_server");
-  cfg.openssl = take(values, "openssl", "openssl");
-  cfg.shell = take(values, "shell", "/bin/sh");
-  cfg.haproxy = take(values, "haproxy", "haproxy");
-  cfg.reloadCommand = take(values, "reload_command", "systemctl reload haproxy");
-  cfg.healthCommand = take(values, "health_command", "systemctl is-active haproxy");
   cfg.renewDays = parseInt(take(values, "renew_days", "30"), "renew_days");
   cfg.wildcard = parseBool(take(values, "wildcard", "false"), "wildcard");
-  cfg.forceCertDomains = parseBool(take(values, "force_cert_domains", "false"), "force_cert_domains");
-  cfg.legoTimeout = parseInt(take(values, "lego_timeout", "600"), "lego_timeout");
-  cfg.checkTimeout = parseInt(take(values, "check_timeout", "30"), "check_timeout");
-  cfg.reloadTimeout = parseInt(take(values, "reload_timeout", "120"), "reload_timeout");
-  cfg.certOwner = take(values, "cert_owner");
-  cfg.certGroup = take(values, "cert_group");
-  cfg.certMode = parseOctal(take(values, "cert_mode", "0600"), "cert_mode");
-  cfg.statusOwner = take(values, "status_owner");
-  cfg.statusGroup = take(values, "status_group");
-  cfg.statusMode = parseOctal(take(values, "status_mode", "0600"), "status_mode");
 
   if (cfg.domain.length == 0)
     throw new ConfigException("domain must not be empty");
   if (cfg.domain.canFind('/') || cfg.domain.canFind(' ') || cfg.domain.startsWith("*."))
-    throw new ConfigException("domain must be the base domain, without spaces or '*.' prefix: " ~ cfg.domain);
+    throw new ConfigException("domain must be the base domain, without spaces or '*.' prefix: "
+        ~ cfg.domain);
   if (cfg.email.length == 0)
     throw new ConfigException("email must not be empty");
   if (cfg.renewDays < 1 || cfg.renewDays > 30)
     throw new ConfigException("renew_days must be between 1 and 30");
-  foreach (key; ["lego_timeout", "check_timeout", "reload_timeout"])
-    if (cfg.timeoutOf(key) < 1)
-      throw new ConfigException(key ~ " must be at least 1 second");
-  if (!isAbsolute(cfg.lego))
-    throw new ConfigException("lego must be an absolute path: " ~ cfg.lego);
-  if (cfg.shell.length == 0)
-    throw new ConfigException("shell must not be empty");
-  cfg.extraDomains = splitWords(take(values, "extra_domains"));
-  foreach (domain; cfg.extraDomains)
-    validateDomain(domain);
+  if (cfg.provider.length == 0)
+    throw new ConfigException("provider must not be empty");
 
-  cfg.legoPath = resolvePath(baseDir, take(values, "lego_path", "/etc/lecert/lego"));
-  cfg.haproxyCert = resolvePath(baseDir, required(values, "haproxy_cert", file));
-  auto rawConfigs = required(values, "haproxy_config", file);
-  cfg.haproxyConfigs = splitWords(rawConfigs).mapConfigs(baseDir);
-  cfg.haproxyCheckArgs = splitWords(take(values, "haproxy_check_args"));
-  if (cfg.haproxyCert.length == 0)
-    throw new ConfigException("haproxy_cert must not be empty");
-  if (cfg.haproxyConfigs.length == 0)
-    throw new ConfigException("haproxy_config must not be empty");
-
-  auto certFile = take(values, "cert_file");
-  auto keyFile = take(values, "key_file");
-  cfg.certFile = certFile.length
-      ? resolvePath(baseDir, certFile)
-      : buildPath(cfg.legoPath, "certificates", cfg.domain ~ ".crt");
-  cfg.keyFile = keyFile.length
-      ? resolvePath(baseDir, keyFile)
-      : buildPath(cfg.legoPath, "certificates", cfg.domain ~ ".key");
-
-  cfg.reloadStateFile = resolvePath(baseDir, take(values, "reload_state_file",
-      buildPath(cfg.legoPath, "lecert-reload.sha256")));
-  cfg.statusFile = resolvePath(baseDir, take(values, "status_file",
-      buildPath(cfg.legoPath, "lecert-status.txt")));
-  cfg.lockFile = resolvePath(baseDir, take(values, "lock_file",
-      buildPath(dirName(cfg.legoPath), "lecert.lock")));
-
-  rejectUnknown(values, ["domain", "wildcard", "extra_domains", "email", "provider", "lego",
-      "lego_server", "lego_path", "openssl", "shell", "cert_file", "key_file", "haproxy",
-      "haproxy_config", "haproxy_check_args", "haproxy_cert", "reload_command", "health_command",
-      "renew_days", "lego_timeout", "check_timeout", "reload_timeout", "cert_owner",
-      "cert_group", "cert_mode", "reload_state_file", "status_file", "status_owner",
-      "status_group", "status_mode", "lock_file", "force_cert_domains"]);
+  applyLayout(cfg);
+  rejectUnknown(values, ["domain", "wildcard", "email", "provider", "lego_server",
+      "renew_days"]);
   return cfg;
 }
 
-private int timeoutOf(const ref Config cfg, string key) {
-  switch (key) {
-  case "lego_timeout": return cfg.legoTimeout;
-  case "check_timeout": return cfg.checkTimeout;
-  case "reload_timeout": return cfg.reloadTimeout;
-  default: return 0;
-  }
+/**
+ * 固定运行时文件布局。所有路径都由配置文件所在目录推导，
+ * 不允许通过配置改动，避免“同一台机器多份证书时状态文件互相覆盖”。
+ */
+private void applyLayout(ref Config cfg) {
+  cfg.legoPath = buildPath(cfg.baseDir, "lego");
+  cfg.certFile = buildPath(cfg.legoPath, "certificates", cfg.domain ~ ".crt");
+  cfg.keyFile = buildPath(cfg.legoPath, "certificates", cfg.domain ~ ".key");
+  cfg.pemFile = buildPath(cfg.baseDir, "live", cfg.domain ~ ".pem");
+  cfg.hooksDir = buildPath(cfg.baseDir, "renewal-hooks");
+  cfg.deployDigestFile = buildPath(cfg.baseDir, "state", cfg.instance ~ ".deploy.sha256");
+  cfg.statusFile = buildPath(cfg.baseDir, "state", cfg.instance ~ ".status");
+  cfg.lockFile = buildPath(cfg.baseDir, "state", "lecert.lock");
+  cfg.shell = "/bin/sh";
+  cfg.legoTimeout = legoTimeoutSeconds;
+  cfg.checkTimeout = checkTimeoutSeconds;
+  cfg.hookTimeout = hookTimeoutSeconds;
 }
 
-private void validateDomain(string domain) {
-  if (domain.length == 0 || domain.canFind('/') || domain.canFind(' ')
-      || domain.canFind(','))
-    throw new ConfigException("invalid domain: " ~ domain);
-  // 通配符只允许出现在最左侧，且后面必须是正常域名。
-  auto name = domain.startsWith("*.") ? domain[2 .. $] : domain;
-  if (name.length == 0 || name.canFind('*'))
-    throw new ConfigException("invalid domain: " ~ domain);
+/// 实例名：配置文件名去掉扩展名，用于固定状态文件与摘要文件的名字。
+private string instanceName(string file) {
+  auto name = baseName(stripExtension(file));
+  if (name.length == 0)
+    throw new ConfigException("cannot derive the instance name from the config file: " ~ file);
+  return name;
 }
 
 private void checkConfigSecurity(string file) {
@@ -235,48 +208,6 @@ private void checkConfigSecurity(string file) {
     if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0)
       throw new ConfigException("config must not be group/world writable: " ~ file);
   }
-}
-
-private string[] mapConfigs(string[] words, string baseDir) {
-  string[] result;
-  foreach (word; words)
-    result ~= resolvePath(baseDir, word);
-  return result;
-}
-
-/// 按空白切分并支持单/双引号，供多配置文件与额外参数使用。
-string[] splitWords(string raw) {
-  string[] result;
-  string current;
-  char quote = '\0';
-  bool inWord;
-  foreach (c; raw) {
-    if (quote != '\0') {
-      if (c == quote)
-        quote = '\0';
-      else
-        current ~= c;
-      continue;
-    }
-    if (c == '\'' || c == '"') {
-      quote = c;
-      inWord = true;
-    } else if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-      if (inWord) {
-        result ~= current;
-        current = "";
-        inWord = false;
-      }
-    } else {
-      current ~= c;
-      inWord = true;
-    }
-  }
-  if (quote != '\0')
-    throw new ConfigException("unterminated quote in config value: " ~ raw);
-  if (inWord)
-    result ~= current;
-  return result;
 }
 
 private string take(const ref string[string] values, string key, string fallback = "") {
@@ -293,25 +224,6 @@ private string required(const ref string[string] values, string key, string file
   if (found.length == 0)
     throw new ConfigException("empty required key: " ~ key ~ " in " ~ file);
   return *found;
-}
-
-private string resolvePath(string baseDir, string raw) {
-  auto value = strip(raw);
-  if (value.length == 0)
-    return "";
-  if (value.startsWith("~"))
-    value = expandTilde(value);
-  if (!isAbsolute(value))
-    value = buildPath(baseDir, value);
-  return absolutePath(nativeSeparators(value));
-}
-
-/// 统一路径分隔符，避免配置里混用 `/` 与 `\` 造成后续比较/拼接不一致。
-private string nativeSeparators(string path) {
-  version (Windows)
-    return path.replace("/", "\\");
-  else
-    return path;
 }
 
 private bool parseBool(string value, string key) {
@@ -334,20 +246,6 @@ private int parseInt(string value, string key) {
     return value.to!int;
   catch (ConvException)
     throw new ConfigException(key ~ " must be an integer: " ~ value);
-}
-
-private int parseOctal(string value, string key) {
-  if (value.length == 0 || value.length > 5)
-    throw new ConfigException(key ~ " must be an octal mode such as 0600: " ~ value);
-  int mode;
-  foreach (c; value) {
-    if (c < '0' || c > '7')
-      throw new ConfigException(key ~ " must be an octal mode such as 0600: " ~ value);
-    mode = mode * 8 + (c - '0');
-  }
-  if (mode > 0x1FF)
-    throw new ConfigException(key ~ " must be between 0000 and 0777: " ~ value);
-  return mode;
 }
 
 private void rejectUnknown(const ref string[string] values, const string[] known) {

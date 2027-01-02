@@ -16,7 +16,7 @@
 
 module test.lecert.proc_test;
 
-import lecert.proc : runCommand, runShell;
+import lecert.proc : runCommand;
 import test.lecert.testutil : findShell, requireShell;
 
 import core.time : seconds;
@@ -66,7 +66,7 @@ version (Windows) {
   if (!requireShell("runCommand timeout"))
     return;
   auto started = nowSeconds();
-  auto result = runShell(findShell(), "sleep 10", 1.seconds);
+  auto result = runCommand([findShell(), "-c", "sleep 10"], 1.seconds);
   assert(result.timedOut);
   assert(nowSeconds() - started < 8, "timeout was not enforced");
 }

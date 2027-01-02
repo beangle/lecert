@@ -24,7 +24,7 @@ import std.array : join, split;
 import std.algorithm : startsWith;
 import std.conv : to;
 import std.file : exists, mkdirRecurse, rmdirRecurse, tempDir, write;
-import std.path : buildPath, dirName;
+import std.path : buildPath, dirName, isAbsolute;
 import std.process : environment;
 import std.stdio : writeln;
 import std.string : replace, strip;
@@ -38,16 +38,27 @@ version (Posix) {
 /**
  * 测试环境依赖的探测。
  *
- * 证书相关用例需要 OpenSSL 3.0+（生产代码使用 `x509 -dateopt iso_8601`）。
- * 找不到时用例会打印 SKIP 并跳过；设置 `LECERT_TEST_STRICT=1` 可把跳过
- * 变成失败，CI 用它在缺少依赖时暴露问题。Windows 上还需要 Git for Windows
- * 提供的 `sh`/`true`/`false`/`sleep`，其 `usr\bin` 会被加入 PATH。
+ * 证书相关用例需要 OpenSSL 3.0+：生产代码只通过 PATH 调用 `openssl`，因此
+ * 找到 3.x 后会把其所在目录放到 PATH 最前面（`LECERT_OPENSSL` 可指定具体
+ * 二进制）。找不到时用例会打印 SKIP 并跳过；设置 `LECERT_TEST_STRICT=1`
+ * 可把跳过变成失败，CI 用它在缺少依赖时暴露问题。Windows 上还需要 Git for
+ * Windows 提供的 `sh`/`true`/`false`/`sleep`，其 `usr\bin` 会被加入 PATH。
  */
 private string cachedOpenssl;
 private bool opensslProbed;
 private string cachedShell;
 private bool shellProbed;
 private bool toolsPrepared;
+
+/// 把目录放到 PATH 最前面，让被测代码按 PATH 找到正确的工具。
+void prependPath(string dir) {
+  if (dir.length == 0)
+    return;
+  version (Windows)
+    environment["PATH"] = dir ~ ";" ~ environment.get("PATH");
+  else
+    environment["PATH"] = dir ~ ":" ~ environment.get("PATH");
+}
 
 /// 把开发机上可用的类 Unix 工具加入 PATH（仅 Windows 需要）。
 void prepareTools() {
@@ -56,10 +67,8 @@ void prepareTools() {
   toolsPrepared = true;
   version (Windows) {
     auto bin = gitUsrBin();
-    if (bin.length) {
-      auto current = environment.get("PATH");
-      environment["PATH"] = bin ~ ";" ~ current;
-    }
+    if (bin.length)
+      prependPath(bin);
   }
 }
 
@@ -72,7 +81,7 @@ private string gitUsrBin() {
   return "";
 }
 
-/// 返回可用的 OpenSSL 3.x 路径；找不到时返回空串。
+/// 返回可用的 OpenSSL 3.x 路径；找不到时返回空串。找到时同时修正 PATH。
 string findOpenssl() {
   if (opensslProbed)
     return cachedOpenssl;
@@ -81,6 +90,9 @@ string findOpenssl() {
   foreach (candidate; opensslCandidates())
     if (isOpenSsl3(candidate)) {
       cachedOpenssl = candidate;
+      // 生产代码执行的是 PATH 里的 `openssl`，测试必须让 PATH 指向 3.x。
+      if (isAbsolute(candidate))
+        prependPath(dirName(candidate));
       break;
     }
   return cachedOpenssl;
@@ -162,7 +174,7 @@ bool requireOpenssl(string testName) {
   auto message = "SKIP " ~ testName
       ~ ": OpenSSL 3.0+ not found (install openssl 3.x or set LECERT_OPENSSL)";
   if (environment.get("LECERT_TEST_STRICT") == "1")
-    assert(false, message);
+    throw new Exception(message);
   writeln(message);
   return false;
 }
@@ -174,7 +186,7 @@ bool requireShell(string testName) {
   auto message = "SKIP " ~ testName
       ~ ": no POSIX shell found (install Git for Windows or set LECERT_TEST_SHELL)";
   if (environment.get("LECERT_TEST_STRICT") == "1")
-    assert(false, message);
+    throw new Exception(message);
   writeln(message);
   return false;
 }
@@ -187,14 +199,14 @@ string shellPath(string path) {
     return path;
 }
 
-/// 测试用的临时工作目录与配置。
+/// 测试用的临时工作目录与配置，布局与生产环境一致（只是根目录换成临时目录）。
 struct TestEnv {
   string root;
   string keyFile;
   string certFile;
-  string haproxyConfig;
-  string haproxyCert;
-  string reloadStateFile;
+  string pemFile;
+  string hooksDir;
+  string deployDigestFile;
   string statusFile;
   string lockFile;
   Config cfg;
@@ -209,39 +221,41 @@ struct TestEnv {
     if (findOpenssl().length)
       makeCert(keyFile, certFile, domains, days);
 
-    haproxyConfig = buildPath(root, "haproxy.cfg");
-    write(haproxyConfig, "global\n");
-    haproxyCert = buildPath(root, "certs", "example.com.pem");
-    reloadStateFile = buildPath(root, "state", "reload.sha256");
-    statusFile = buildPath(root, "state", "status.txt");
+    pemFile = buildPath(root, "live", "example.com.pem");
+    hooksDir = buildPath(root, "renewal-hooks");
+    deployDigestFile = buildPath(root, "state", "lecert.deploy.sha256");
+    statusFile = buildPath(root, "state", "lecert.status");
     lockFile = buildPath(root, "state", "lecert.lock");
     mkdirRecurse(dirName(statusFile));
 
+    cfg.baseDir = root;
+    cfg.instance = "lecert";
     cfg.domain = "example.com";
     cfg.email = "admin@example.com";
     cfg.provider = "alidns";
-    cfg.lego = "/usr/local/bin/lego";
     cfg.legoPath = buildPath(root, "lego");
-    cfg.openssl = findOpenssl();
     cfg.shell = findShell();
     cfg.keyFile = keyFile;
     cfg.certFile = certFile;
-    cfg.haproxy = "true";
-    cfg.haproxyConfigs = [haproxyConfig];
-    cfg.haproxyCert = haproxyCert;
-    cfg.reloadCommand = "true";
-    cfg.healthCommand = "true";
+    cfg.pemFile = pemFile;
+    cfg.hooksDir = hooksDir;
+    cfg.deployDigestFile = deployDigestFile;
+    cfg.statusFile = statusFile;
+    cfg.lockFile = lockFile;
     cfg.renewDays = 30;
     cfg.legoTimeout = 30;
     cfg.checkTimeout = 10;
-    cfg.reloadTimeout = 10;
-    cfg.certMode = 0x180;
-    cfg.statusMode = 0x180;
-    cfg.reloadStateFile = reloadStateFile;
-    cfg.statusFile = statusFile;
-    cfg.lockFile = lockFile;
+    cfg.hookTimeout = 10;
     cfg.configFile = buildPath(root, "lecert.conf");
     write(cfg.configFile, "domain = example.com\n");
+  }
+
+  /// 在部署钩子目录写入一个脚本；由 cfg.shell 执行，因此不需要可执行位。
+  string addHook(string name, string body) {
+    mkdirRecurse(hooksDir);
+    auto path = buildPath(hooksDir, name);
+    write(path, body ~ "\n");
+    return path;
   }
 
   void cleanup() {

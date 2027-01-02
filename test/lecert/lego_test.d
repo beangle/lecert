@@ -26,30 +26,27 @@ import std.path : buildPath;
 import std.uuid : randomUUID;
 
 version (Posix) {
-  import test.lecert.testutil : writeScript;
+  import test.lecert.testutil : prependPath, writeScript;
 }
 
 @("buildLegoArgs requests a certificate with all SANs") unittest {
   Config cfg;
-  cfg.lego = "/usr/local/bin/lego";
   cfg.legoPath = "/etc/lecert/lego";
   cfg.email = "admin@example.com";
   cfg.provider = "alidns";
   cfg.domain = "example.com";
   cfg.wildcard = true;
-  cfg.extraDomains = ["www.example.com"];
   cfg.renewDays = 21;
 
   auto args = buildLegoArgs(cfg, false);
   assert(args == [
-      "/usr/local/bin/lego", "--path", "/etc/lecert/lego",
+      "lego", "--path", "/etc/lecert/lego",
       "--email", "admin@example.com", "--dns", "alidns", "--accept-tos",
-      "-d", "example.com", "-d", "*.example.com", "-d", "www.example.com", "run"]);
+      "-d", "example.com", "-d", "*.example.com", "run"]);
 }
 
 @("buildLegoArgs keeps domains, disables random sleep and can force domains") unittest {
   Config cfg;
-  cfg.lego = "/usr/local/bin/lego";
   cfg.legoPath = "/etc/lecert/lego";
   cfg.email = "admin@example.com";
   cfg.provider = "alidns";
@@ -58,13 +55,13 @@ version (Posix) {
   cfg.renewDays = 21;
 
   assert(buildLegoArgs(cfg, true) == [
-      "/usr/local/bin/lego", "--path", "/etc/lecert/lego",
+      "lego", "--path", "/etc/lecert/lego",
       "--email", "admin@example.com", "--dns", "alidns", "--accept-tos",
       "-d", "example.com", "-d", "*.example.com",
       "renew", "--days", "21", "--no-random-sleep"]);
 
   assert(buildLegoArgs(cfg, true, true) == [
-      "/usr/local/bin/lego", "--path", "/etc/lecert/lego",
+      "lego", "--path", "/etc/lecert/lego",
       "--email", "admin@example.com", "--dns", "alidns", "--accept-tos",
       "-d", "example.com", "-d", "*.example.com",
       "renew", "--days", "21", "--no-random-sleep", "--force-cert-domains"]);
@@ -72,7 +69,6 @@ version (Posix) {
 
 @("buildLegoArgs passes the ACME server for staging runs") unittest {
   Config cfg;
-  cfg.lego = "/usr/local/bin/lego";
   cfg.legoPath = "/etc/lecert/lego";
   cfg.email = "admin@example.com";
   cfg.provider = "alidns";
@@ -137,17 +133,24 @@ version (Posix) {
 }
 
 version (Posix) {
-@("checkLegoVersion runs the binary and rejects 5.x") unittest {
+@("checkLegoVersion runs the lego binary found in PATH and rejects 5.x") unittest {
   auto root = buildPath(tempDir, "lecert-lego-" ~ randomUUID().toString());
   mkdirRecurse(root);
   scope (exit) if (exists(root)) rmdirRecurse(root);
 
   Config cfg;
   cfg.legoTimeout = 20;
-  cfg.lego = writeScript(root, "lego4", "echo 'lego version 4.35.2 linux/amd64'");
-  checkLegoVersion(cfg);
 
-  cfg.lego = writeScript(root, "lego5", "echo 'lego version 5.0.0 linux/amd64'");
+  auto v4Dir = buildPath(root, "v4");
+  mkdirRecurse(v4Dir);
+  writeScript(v4Dir, "lego", "echo 'lego version 4.35.2 linux/amd64'");
+  prependPath(v4Dir);
+  assert(checkLegoVersion(cfg) == "4.35.2");
+
+  auto v5Dir = buildPath(root, "v5");
+  mkdirRecurse(v5Dir);
+  writeScript(v5Dir, "lego", "echo 'lego version 5.0.0 linux/amd64'");
+  prependPath(v5Dir);
   bool failed;
   try
     checkLegoVersion(cfg);

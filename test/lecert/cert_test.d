@@ -19,8 +19,8 @@ module test.lecert.cert_test;
 import lecert.cert : CertInfo, inspectCertificate, isDueForRenewal, parseIsoUtcForTest,
     parseSansForTest;
 import lecert.config : Config;
-import lecert.state : StatusRecord, digestOf, readReloadDigest, readStatus,
-    writeReloadDigest, writeStatus;
+import lecert.state : StatusRecord, digestOf, readDeployDigest, readStatus,
+    writeDeployDigest, writeStatus;
 import test.lecert.testutil : TestEnv, makeCert, requireOpenssl;
 
 import std.algorithm : canFind;
@@ -135,13 +135,13 @@ import std.uuid : randomUUID;
   assert(isDueForRenewal(info, 30));
 }
 
-@("state file roundtrip and reload digest") unittest {
+@("state file roundtrip and deploy digest") unittest {
   auto env = TestEnv(["example.com"]);
   scope (exit) env.cleanup();
 
-  assert(readReloadDigest(env.cfg) == "");
-  writeReloadDigest(env.cfg, "abcd1234");
-  assert(readReloadDigest(env.cfg) == "abcd1234");
+  assert(readDeployDigest(env.cfg) == "");
+  writeDeployDigest(env.cfg, "abcd1234");
+  assert(readDeployDigest(env.cfg) == "abcd1234");
 
   StatusRecord rec;
   rec.lastSuccessUnix = 1700000000;
@@ -169,13 +169,12 @@ import std.uuid : randomUUID;
   mkdirRecurse(root);
   scope (exit) if (exists(root)) rmdirRecurse(root);
   Config cfg;
-  cfg.reloadStateFile = buildPath(root, "reload.sha256");
+  cfg.deployDigestFile = buildPath(root, "deploy.sha256");
   cfg.statusFile = buildPath(root, "status.txt");
-  cfg.statusMode = 0x180;
 
-  assert(readReloadDigest(cfg) == "");
-  writeReloadDigest(cfg, "abcd1234");
-  assert(readReloadDigest(cfg) == "abcd1234");
+  assert(readDeployDigest(cfg) == "");
+  writeDeployDigest(cfg, "abcd1234");
+  assert(readDeployDigest(cfg) == "abcd1234");
 
   StatusRecord rec;
   rec.lastSuccessUnix = 1700000000;

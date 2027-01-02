@@ -1,7 +1,7 @@
 {
   "name": "lecert",
   "version": "0.2.0",
-  "description": "Let's Encrypt certificate orchestration for HAProxy, powered by lego",
+  "description": "Let's Encrypt certificate management with deploy hooks, powered by lego",
   "license": "GPLv3",
   "authors": ["chaostone"],
   "toolchainRequirements": {

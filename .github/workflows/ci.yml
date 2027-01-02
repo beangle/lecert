@@ -20,42 +20,47 @@ jobs:
           openssl version
       - name: Unit tests and local end-to-end verification
         run: scripts/verify-local.sh
-      - name: Verify real HAProxy configuration check
+      - name: Verify deploy hooks against a real HAProxy config
         run: |
           tmp="$(mktemp -d)"
+          base="$tmp/lecert"
+          mkdir -p "$base/renewal-hooks" "$base/lego/certificates"
           cat > "$tmp/lego" <<'FAKELEGO'
           #!/usr/bin/env bash
           echo "lego version 4.35.2 linux/amd64"
           FAKELEGO
           chmod +x "$tmp/lego"
           openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-            -keyout "$tmp/site.key" -out "$tmp/site.crt" -days 1 -subj "/CN=example.com" \
-            -addext "subjectAltName=DNS:example.com" 2>/dev/null
-          cat "$tmp/site.key" "$tmp/site.crt" > "$tmp/site.pem"
+            -keyout "$base/lego/certificates/example.com.key" \
+            -out "$base/lego/certificates/example.com.crt" -days 1 \
+            -subj "/CN=example.com" -addext "subjectAltName=DNS:example.com" 2>/dev/null
           cat > "$tmp/haproxy.cfg" <<EOF
           global
               maxconn 100
           defaults
               mode http
           frontend fe
-              bind 127.0.0.1:8443 ssl crt "$tmp/site.pem"
+              bind 127.0.0.1:8443 ssl crt $tmp/site.pem
               default_backend be
           backend be
               server s1 127.0.0.1:8080
           EOF
-          haproxy -c -f "$tmp/haproxy.cfg"
-          cat > "$tmp/lecert.conf" <<EOF
+          cat > "$base/renewal-hooks/10-haproxy.sh" <<'HOOK'
+          #!/bin/sh
+          set -eu
+          install -Dm600 "$LECERT_PEM" "$LECERT_TARGET_PEM"
+          haproxy -c -f "$LECERT_TARGET_CONFIG"
+          HOOK
+          chmod +x "$base/renewal-hooks/10-haproxy.sh"
+          cat > "$base/lecert.conf" <<EOF
           domain = example.com
           email = admin@example.com
-          lego = $tmp/lego
-          lego_path = $tmp/lego-path
-          haproxy = haproxy
-          haproxy_config = $tmp/haproxy.cfg
-          haproxy_cert = $tmp/site.pem
-          reload_command = true
-          health_command = true
           EOF
-          ./target/lecert --config "$tmp/lecert.conf" doctor
+          export PATH="$tmp:$PATH"
+          export LECERT_TARGET_PEM="$tmp/site.pem"
+          export LECERT_TARGET_CONFIG="$tmp/haproxy.cfg"
+          ./target/lecert --config "$base/lecert.conf" deploy
+          ./target/lecert --config "$base/lecert.conf" doctor
       - name: Verify systemd units
         run: |
           sudo install -Dm755 target/lecert /usr/local/bin/lecert

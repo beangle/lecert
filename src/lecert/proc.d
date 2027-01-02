@@ -23,14 +23,11 @@ import std.file : exists, readText, remove, tempDir;
 import std.path : buildPath;
 import std.process : Config, Pid, ProcessException, kill, spawnProcess, tryWait, wait;
 import std.stdio : File, stdin;
-import std.string : toStringz;
 import std.uuid : randomUUID;
 
 import core.thread : Thread;
 
 version (Posix) {
-  import core.sys.posix.grp : getgrnam, group;
-  import core.sys.posix.pwd : getpwnam, passwd;
   import core.sys.posix.signal : SIGKILL;
   import core.sys.posix.unistd : geteuid;
 }
@@ -58,10 +55,14 @@ private enum size_t maxCapturedOutput = 64 * 1024;
  * 缓冲区写满导致的死锁，也不依赖额外的读取线程；为 false 时继承父进程
  * 标准流，便于 lego 实时输出日志。
  *
+ * `env` 为 null 时继承当前环境；非 null 时作为子进程的完整环境（部署钩子
+ * 需要在继承的基础上追加 `LECERT_*` 变量）。
+ *
  * 超时只强制终止直接子进程：`/bin/sh -c` 派生的孙进程可能继续运行，
- * 因此超时命令应尽量简短（systemctl/haproxy 均为短命令）。
+ * 因此超时命令应尽量简短（lego 检查与部署钩子都应如此）。
  */
-CommandResult runCommand(const string[] args, Duration timeout, bool capture = true) {
+CommandResult runCommand(const string[] args, Duration timeout, bool capture = true,
+    const string[string] env = null) {
   if (args.length == 0)
     throw new ProcessRunnerException("empty command");
 
@@ -72,13 +73,13 @@ CommandResult runCommand(const string[] args, Duration timeout, bool capture = t
       logPath = buildPath(tempDir, "lecert-cmd-" ~ randomUUID().toString() ~ ".log");
       auto logFile = File(logPath, "w+");
       try {
-        pid = spawnProcess(args, stdin, logFile, logFile, null,
+        pid = spawnProcess(args, stdin, logFile, logFile, env,
             Config.retainStdout | Config.retainStderr);
       } finally {
         logFile.close();
       }
     } else {
-      pid = spawnProcess(args);
+      pid = spawnProcess(args, env);
     }
   } catch (ProcessException e) {
     removeLog(logPath);
@@ -126,11 +127,6 @@ CommandResult runCommand(const string[] args, Duration timeout, bool capture = t
   return CommandResult(status, output, timedOut);
 }
 
-/// 通过配置的 shell 执行字符串命令（`reload_command` / `health_command`）。
-CommandResult runShell(string shell, string command, Duration timeout) {
-  return runCommand([shell, "-c", command], timeout);
-}
-
 private void removeLog(string path) {
   if (path.length == 0)
     return;
@@ -139,34 +135,6 @@ private void removeLog(string path) {
       remove(path);
   } catch (Exception) {
     // 清理临时输出文件失败无需影响调用方。
-  }
-}
-
-/// 将用户名解析为 uid；仅 root 可切换属主。
-int lookupUid(string name, string label) {
-  if (name.length == 0)
-    return -1;
-  version (Posix) {
-    auto pw = getpwnam(toStringz(name));
-    if (pw is null)
-      throw new ProcessRunnerException(label ~ " not found: " ~ name);
-    return pw.pw_uid;
-  } else {
-    throw new ProcessRunnerException(label ~ " is only supported on POSIX: " ~ name);
-  }
-}
-
-/// 将组名解析为 gid；仅 root 可切换属组。
-int lookupGid(string name, string label) {
-  if (name.length == 0)
-    return -1;
-  version (Posix) {
-    auto gr = getgrnam(toStringz(name));
-    if (gr is null)
-      throw new ProcessRunnerException(label ~ " not found: " ~ name);
-    return gr.gr_gid;
-  } else {
-    throw new ProcessRunnerException(label ~ " is only supported on POSIX: " ~ name);
   }
 }
 

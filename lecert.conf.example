@@ -1,59 +1,30 @@
 # lecert configuration. Keep this file 0640 root:root.
 # Aliyun ECS credentials are provided by the instance RAM role, not here.
+#
+# This file only carries what differs per environment. Everything else is
+# fixed under this file's directory (/etc/lecert on a real host):
+#
+#   lego/                        lego account and certificate state (0700)
+#   lego/certificates/*.crt|key  certificate chain and private key from lego
+#   live/<domain>.pem            merged key + chain for deployment (0600)
+#   renewal-hooks/*.sh           deploy hooks, run in file name order
+#   state/<instance>.status      monitoring state
+#   state/<instance>.deploy.sha256, state/lecert.lock
+#
+# <instance> is this file's name without the extension, so
+# /etc/lecert/site2.conf keeps its state in state/site2.*.
+#
+# External tools are not configured: `openssl` (3.0+) and `lego` (4.x) are
+# looked up in PATH and their versions are checked on every run.
 
 domain = example.com
+# wildcard = true also requests *.example.com (one level below the domain).
 wildcard = true
-# extra_domains = www.example.com api.example.com *.alt.example.com
 email = admin@example.com
 provider = alidns
 
-# lego must be an absolute path; lego 4.x is required.
-lego = /usr/local/bin/lego
-lego_path = /etc/lecert/lego
-# Optional ACME server override, e.g. the Let's Encrypt staging directory.
+# Optional ACME directory override, e.g. the Let's Encrypt staging one.
 # lego_server = https://acme-staging-v02.api.letsencrypt.org/directory
-
-# Optional; defaults to <lego_path>/certificates/<domain>.crt and .key.
-# cert_file = /etc/lecert/lego/certificates/example.com.crt
-# key_file = /etc/lecert/lego/certificates/example.com.key
-
-# OpenSSL 3.0+ is required (lecert parses `openssl x509 -dateopt iso_8601`).
-# openssl = /usr/bin/openssl
-
-haproxy = haproxy
-# Multiple config files are supported (space separated, quotes allowed).
-haproxy_config = /etc/haproxy/haproxy.cfg
-# haproxy_check_args = -p /run/haproxy.pid
-haproxy_cert = /etc/haproxy/certs/example.com.pem
-reload_command = systemctl reload haproxy
-# Health check executed after reload; empty string disables the active check.
-health_command = systemctl is-active haproxy
-# Shell used to run reload_command/health_command.
-# shell = /bin/sh
 
 # Keep renew_days <= 30 to avoid renewing on every timer run.
 renew_days = 30
-# Force lego renew to use exactly the configured domains (removes stale SANs).
-force_cert_domains = false
-
-# Timeouts in seconds.
-lego_timeout = 600
-check_timeout = 30
-reload_timeout = 120
-
-# Deployed PEM owner/group/mode. Default 0600 root:root; set owner/group to
-# haproxy when HAProxy drops privileges, e.g. cert_owner = haproxy.
-# cert_owner = haproxy
-# cert_group = haproxy
-cert_mode = 0600
-
-# Runtime state files (0600); point status_file at a monitoring directory if needed.
-# reload_state_file = /etc/lecert/lego/lecert-reload.sha256
-# status_file = /etc/lecert/lego/lecert-status.txt
-# lock_file = /etc/lecert/lecert.lock
-
-# status_file defaults to 0600 root:root. To let node_exporter's textfile
-# collector read it, relax the mode and/or owner instead of chmod-ing by hand.
-# status_owner = node_exporter
-# status_group = node_exporter
-# status_mode = 0644

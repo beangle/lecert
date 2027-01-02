@@ -17,7 +17,7 @@
 module lecert.cert;
 
 import lecert.config : Config;
-import lecert.proc : runCommand;
+import lecert.proc : CommandResult, ProcessRunnerException, runCommand;
 
 import core.time : Duration, seconds;
 import std.algorithm : canFind, sort, startsWith;
@@ -49,21 +49,30 @@ struct CertInfo {
   string[] problems;
 }
 
+/// PATH 中的 OpenSSL 命令名；安装位置由 PATH 决定，不再作为配置项。
+enum opensslCommand = "openssl";
+
 /**
- * 校验证书预检依赖的 OpenSSL：`x509 -dateopt iso_8601` 需要 OpenSSL 3.0+。
+ * 校验证书预检依赖的 OpenSSL：先确认 PATH 中存在 `openssl`，再确认
+ * `x509 -dateopt iso_8601` 所需的 3.0+。返回 `openssl version` 输出，
+ * 供 `doctor` 展示。
  *
  * 每次命令入口调用一次即可；不满足时给出可操作的错误，而不是在解析证书时
  * 报出难以理解的 openssl 用法错误。
  */
-void ensureOpenssl(const Config cfg) {
-  auto result = runCommand([cfg.openssl, "version"], cfg.checkTimeout.seconds);
+string ensureOpenssl(const Config cfg) {
+  CommandResult result;
+  try
+    result = runCommand([opensslCommand, "version"], cfg.checkTimeout.seconds);
+  catch (ProcessRunnerException e)
+    throw new CertException("openssl not found in PATH: " ~ e.msg
+        ~ "; install OpenSSL 3.0+ (lecert parses 'openssl x509 -dateopt iso_8601')");
   if (result.timedOut)
     throw new CertException("openssl version timed out after "
         ~ cfg.checkTimeout.to!string ~ "s");
   if (result.status != 0)
-    throw new CertException("cannot run openssl '" ~ cfg.openssl ~ "': "
-        ~ result.output.strip ~ "; install OpenSSL 3.x or set 'openssl' in "
-        ~ cfg.configFile);
+    throw new CertException("cannot run openssl from PATH: "
+        ~ result.output.strip ~ "; install OpenSSL 3.0+");
   auto output = strip(result.output);
   if (output.startsWith("LibreSSL"))
     throw new CertException("LibreSSL is not supported (found '" ~ output
@@ -71,8 +80,9 @@ void ensureOpenssl(const Config cfg) {
   auto major = opensslMajor(output);
   if (major < 3)
     throw new CertException("OpenSSL 3.0 or newer is required (found '" ~ output
-        ~ "'); lecert parses 'openssl x509 -dateopt iso_8601'. Upgrade openssl or set "
-        ~ "'openssl = /path/to/openssl3' in " ~ cfg.configFile);
+        ~ "'); lecert parses 'openssl x509 -dateopt iso_8601' - install OpenSSL 3.x "
+        ~ "and make sure it comes first in PATH");
+  return output;
 }
 
 private int opensslMajor(string output) {
@@ -89,9 +99,9 @@ private int opensslMajor(string output) {
     throw new CertException("cannot parse OpenSSL version: " ~ output);
 }
 
-/// 使用配置中的 openssl 解析证书、校验私钥配对、SAN 与有效期。
+/// 使用 PATH 中的 openssl 解析证书、校验私钥配对、SAN 与有效期。
 CertInfo inspectCertificate(const Config cfg) {
-  return inspectCertificate(cfg.openssl, cfg.certFile, cfg.keyFile,
+  return inspectCertificate(opensslCommand, cfg.certFile, cfg.keyFile,
       cfg.expectedDomains(), cfg.checkTimeout.seconds);
 }
 
@@ -231,8 +241,6 @@ private SysTime parseIsoUtc(string raw) {
   return SysTime.fromISOString(compact);
 }
 
-version (unittest) {
-  // 仅测试构建可见：让用例在没有 OpenSSL 的机器上也能验证解析逻辑。
-  alias parseSansForTest = parseSans;
-  alias parseIsoUtcForTest = parseIsoUtc;
-}
+// 测试辅助别名：不依赖 version(unittest)，以便 `dub test --build=release` 也能编译。
+alias parseSansForTest = parseSans;
+alias parseIsoUtcForTest = parseIsoUtc;
