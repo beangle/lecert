@@ -18,15 +18,27 @@ module test.lecert.lego_test;
 
 import lecert.config : Config;
 import lecert.lego : LegoException, buildLegoArgs, checkLegoVersion, checkLegoVersionText,
-    ensureLegoPath, legoVersion;
+    ensureLegoPath, legoEnvironment, legoVersion;
 
 import std.algorithm : canFind, countUntil;
 import std.file : exists, mkdirRecurse, rmdirRecurse, tempDir, write;
 import std.path : buildPath;
+import std.process : environment;
 import std.uuid : randomUUID;
 
 version (Posix) {
   import test.lecert.testutil : prependPath, writeScript;
+}
+
+@("legoEnvironment inherits the process environment and adds the env file") unittest {
+  Config cfg;
+  cfg.dnsEnv = ["ALICLOUD_RAM_ROLE": "lego", "ALICLOUD_SECRET_KEY": "secret"];
+
+  auto env = legoEnvironment(cfg);
+  assert(env["ALICLOUD_RAM_ROLE"] == "lego");
+  assert(env["ALICLOUD_SECRET_KEY"] == "secret");
+  // 没有 env 文件时也要保留 PATH 等继承来的变量，否则 lego 根本找不到。
+  assert(env["PATH"] == environment["PATH"]);
 }
 
 @("buildLegoArgs requests a certificate with all SANs") unittest {
@@ -34,8 +46,7 @@ version (Posix) {
   cfg.legoPath = "/etc/lecert/lego";
   cfg.email = "admin@example.com";
   cfg.provider = "alidns";
-  cfg.domain = "example.com";
-  cfg.wildcard = true;
+  cfg.domain = "*.example.com";
   cfg.renewDays = 21;
 
   auto args = buildLegoArgs(cfg, false);
@@ -50,8 +61,7 @@ version (Posix) {
   cfg.legoPath = "/etc/lecert/lego";
   cfg.email = "admin@example.com";
   cfg.provider = "alidns";
-  cfg.domain = "example.com";
-  cfg.wildcard = true;
+  cfg.domain = "*.example.com";
   cfg.renewDays = 21;
 
   assert(buildLegoArgs(cfg, true) == [

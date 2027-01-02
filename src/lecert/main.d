@@ -27,6 +27,7 @@ import lecert.state : StatusRecord, digestOf, nowUnix, readDeployDigest, readSta
     writeStatus;
 
 import std.array : join;
+import std.algorithm.sorting : sort;
 import std.conv : to;
 import std.datetime : UTC;
 import std.file : exists;
@@ -195,10 +196,24 @@ private int executeModifying(const Config cfg, string command, bool forceCertDom
     printDeployResult(deploy(cfg));
     return 0;
   }
-  case "renew":
-    ensureLego(cfg, true, forceCertDomains);
+  case "renew": {
+    // 是否续期由 lecert 读取证书到期时间后决定：未进入窗口就不启动 lego，
+    // 避免每天的定时任务空跑一次进程；证书缺失或无效时走 lego run 而不是 renew。
+    auto info = inspectCertificate(cfg);
+    if (info.problems.length == 0 && !isDueForRenewal(info, cfg.renewDays))
+      writeln("certificate expires " ~ info.notAfter ~ " (" ~ info.daysLeft.to!string
+          ~ " days left); not due for renewal within " ~ cfg.renewDays.to!string ~ " days");
+    else {
+      if (info.problems.length == 0)
+        writeln("renewing: " ~ info.daysLeft.to!string ~ " days left, inside the "
+            ~ cfg.renewDays.to!string ~ "-day renewal window");
+      else
+        writeln("requesting a new certificate: " ~ info.problems.join("; "));
+      ensureLego(cfg, info.problems.length == 0, forceCertDomains);
+    }
     printDeployResult(deploy(cfg));
     return 0;
+  }
   case "deploy":
     printDeployResult(deploy(cfg));
     return 0;
@@ -308,6 +323,14 @@ private void printStatus(const Config cfg, const ref CertInfo info) {
   if (cfg.wildcard)
     writeln("wildcard:       " ~ cfg.wildcardDomain);
   writeln("provider:       " ~ cfg.provider);
+  writeln("acme server:    " ~ (cfg.legoServer.length
+      ? cfg.legoServer : "Let's Encrypt (lego default)"));
+  if (cfg.dnsEnv.length) {
+    auto names = cfg.dnsEnv.keys;
+    names.sort;
+    writeln("dns env:        " ~ names.join(", "));
+  } else
+    writeln("dns env:        (none, lego inherits the environment)");
   writeln("lego path:      " ~ cfg.legoPath);
   writeln("certificate:    " ~ cfg.certFile ~ (exists(cfg.certFile) ? " (present)" : " (missing)"));
   writeln("private key:    " ~ cfg.keyFile ~ (exists(cfg.keyFile) ? " (present)" : " (missing)"));

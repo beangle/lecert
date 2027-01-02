@@ -64,7 +64,7 @@ jobs:
       - name: Verify systemd units
         run: |
           sudo install -Dm755 target/lecert /usr/local/bin/lecert
-          sudo install -Dm640 lecert.conf.example /etc/lecert/lecert.conf
+          sudo install -Dm600 lecert.conf.example /etc/lecert/lecert.conf
           sudo install -Dm644 systemd/*.service systemd/*.timer /etc/systemd/system/
           systemd-analyze verify /etc/systemd/system/lecert-renew.service \
             /etc/systemd/system/lecert-fail.service /etc/systemd/system/lecert-fail@.service \

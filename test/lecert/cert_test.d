@@ -107,13 +107,12 @@ import std.uuid : randomUUID;
   // 配置期望的通配符未出现在证书里（证书只签了主域名，没有通配符 SAN）
   auto plainEnv = TestEnv(["example.com"], 60);
   scope (exit) plainEnv.cleanup();
-  plainEnv.cfg.wildcard = true;
+  plainEnv.cfg.domain = "*.example.com";
   auto missingWildcard = inspectCertificate(plainEnv.cfg);
   assert(!missingWildcard.valid);
   assert(missingWildcard.problems.canFind("missing SAN: *.example.com"));
 
   // 私钥与证书不匹配
-  env.cfg.wildcard = false;
   auto otherRoot = buildPath(env.root, "mismatch");
   makeCert(buildPath(otherRoot, "key.pem"), buildPath(otherRoot, "cert.pem"),
       ["example.com", "*.example.com"], 60);

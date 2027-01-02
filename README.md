@@ -53,13 +53,31 @@ See [lecert.conf.example](lecert.conf.example). Only per-environment values are
 configurable:
 
 ```text
-domain                     # required
+domain                     # required; *.domain also requests the wildcard
 email                      # required
-wildcard = false           # true also requests *.domain
 provider = alidns
-lego_server =              # e.g. the Let's Encrypt staging directory
-renew_days = 30            # 1..30
+lego_server = letsencrypt  # alias or full directory URL; default LE production
+renew_days = 15            # 3..30, days before expiry that renew reissues
 ```
+
+The certificate always contains the base domain; `domain = *.example.com`
+additionally requests the one-level wildcard, while `domain = example.com`
+issues a plain single-name certificate.
+
+`lego_server` takes an alias (so the file shows which CA is used) or a full
+`http(s)://` directory URL:
+
+| value | ACME directory |
+|---|---|
+| `letsencrypt` (default) | `https://acme-v02.api.letsencrypt.org/directory` |
+| `letsencrypt-staging` | `https://acme-staging-v02.api.letsencrypt.org/directory` |
+| `buypass` | `https://api.buypass.com/acme/directory` |
+| `zerossl` | `https://acme.zerossl.com/v2/DV90` |
+| `google` | `https://dv.acme-v02.api.pki.goog/directory` |
+
+Anything else must start with `http://` or `https://` and is passed through
+verbatim. ZeroSSL and Google require External Account Binding, which lecert does
+not pass to lego yet; Let's Encrypt and Buypass work with `lego_server` alone.
 
 `openssl` (3.0+) and `lego` (4.x) are **not** configured: both are looked up in
 `PATH` and checked at startup. If they live outside the default `PATH` (for
@@ -72,8 +90,8 @@ Everything else lives at a fixed path derived from the config file's directory
 
 ```text
 lego/                        lego account and certificate state (0700)
-lego/certificates/<domain>.crt|.key
-live/<domain>.pem            merged key + chain handed to the hooks (0600)
+lego/certificates/<base>.crt|.key
+live/<base>.pem              merged key + chain handed to the hooks (0600)
 renewal-hooks/*.sh           deploy hooks, executed in file name order
 state/<instance>.status      monitoring state (0600)
 state/<instance>.deploy.sha256
@@ -123,17 +141,31 @@ systemctl reload haproxy
 Failed hooks are visible in the journal and in `state/<instance>.status`
 (`last_failure_unix`, `last_error`).
 
-## Aliyun ECS credentials
+## DNS credentials
 
-Use an ECS instance RAM role instead of long-lived AccessKeys. Attach a role
-named `lego` with a least-privilege policy for Alibaba Cloud DNS, then run the
-systemd unit with:
+Credentials live in the config file itself, prefixed with the provider name, so
+switching providers never touches the systemd units:
 
 ```ini
-Environment=ALICLOUD_RAM_ROLE=lego
+provider = alidns
+alidns.ALICLOUD_RAM_ROLE = lego
+# or long-lived credentials:
+# alidns.ALICLOUD_ACCESS_KEY = LTAI...
+# alidns.ALICLOUD_SECRET_KEY = ...
 ```
 
-No `ALICLOUD_ACCESS_KEY` or secret file is needed.
+`lecert` strips the `<provider>.` prefix and passes the variables to the lego
+child process only (not to the deploy hooks), and prints just their names in
+`status`/`doctor`. A key whose prefix does not match `provider` is rejected, so
+stale credentials cannot survive a provider change. For an ECS instance RAM
+role, attach a role named `lego` with a least-privilege policy for Alibaba Cloud
+DNS and set `alidns.ALICLOUD_RAM_ROLE = lego` as above; no AccessKey is needed
+then. Variable names are the ones lego's plugins expect (`ALICLOUD_*` for
+`provider = alidns`, `CF_DNS_API_TOKEN` for `cloudflare`, …), and every name
+also has a `_FILE` variant if you prefer pointing at a file.
+
+Because this file may now contain a secret, keep it `0600 root:root` (lecert
+enforces root ownership and no group/other write access).
 
 The step-by-step pipeline (preflight, ACME account key, DNS-01 write, PEM build,
 hooks, state) with the credential used at each step and a failure-to-cause table
@@ -144,7 +176,7 @@ is in [docs/usage.md](docs/usage.md#4-issuance-flow-and-credentials).
 ```bash
 dub build --build=release-nobounds --compiler=ldc2
 install -Dm755 target/lecert /usr/local/bin/lecert
-install -Dm640 lecert.conf.example /etc/lecert/lecert.conf
+install -Dm600 lecert.conf.example /etc/lecert/lecert.conf
 install -d -m755 /etc/lecert/renewal-hooks
 install -Dm644 systemd/lecert-renew.service systemd/lecert-fail.service \
   systemd/lecert-renew@.service systemd/lecert-fail@.service \

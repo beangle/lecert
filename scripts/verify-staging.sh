@@ -32,11 +32,10 @@ if [[ -n "${LECERT_STAGING_LEGO:-}" ]]; then
 fi
 
 cat > "$tmp/lecert.conf" <<EOF
-domain = $LECERT_STAGING_DOMAIN
-wildcard = true
+domain = *.$LECERT_STAGING_DOMAIN
 email = $LECERT_STAGING_EMAIL
 provider = alidns
-lego_server = ${LECERT_STAGING_LEGO_SERVER:-https://acme-staging-v02.api.letsencrypt.org/directory}
+lego_server = ${LECERT_STAGING_LEGO_SERVER:-letsencrypt-staging}
 renew_days = 30
 EOF
 
@@ -62,7 +61,7 @@ after="$(sha256sum "$LECERT_STAGING_PEM" | cut -d' ' -f1)"
 [[ "$before" == "$after" ]]
 
 echo "==> SAN change renewal (remove wildcard via --force-cert-domains)"
-sed 's#^wildcard = true#wildcard = false#' "$tmp/lecert.conf" > "$tmp/lecert-nowildcard.conf"
+sed "s#^domain = \*\.#domain = #" "$tmp/lecert.conf" > "$tmp/lecert-nowildcard.conf"
 ./target/lecert --config "$tmp/lecert-nowildcard.conf" renew --force-cert-domains
 openssl x509 -in "$LECERT_STAGING_PEM" -noout -subject -dates -ext subjectAltName
 

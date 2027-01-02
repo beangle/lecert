@@ -24,6 +24,7 @@ import std.algorithm : canFind, startsWith;
 import std.array : split;
 import std.conv : to;
 import std.file : exists, mkdirRecurse;
+import std.process : environment;
 import std.string : strip;
 
 version (Posix) {
@@ -130,12 +131,23 @@ int runLego(const Config cfg, bool renew, bool forceCertDomains = false) {
   ensureLegoPath(cfg);
   auto args = buildLegoArgs(cfg, renew, forceCertDomains);
 
-  auto result = runCommand(args, cfg.legoTimeout.seconds, false);
+  auto result = runCommand(args, cfg.legoTimeout.seconds, false, legoEnvironment(cfg));
   if (result.timedOut)
     throw new LegoException("lego timed out after " ~ cfg.legoTimeout.to!string ~ "s", 124);
   if (result.status != 0)
     throw new LegoException("lego exited with code " ~ result.status.to!string, result.status);
   return result.status;
+}
+
+/**
+ * lego 子进程的环境：继承当前进程（systemd 注入的部分照常生效），
+ * 再用 `<实例>.env` 里的 DNS 凭证覆盖，因此换 provider 不用改 unit。
+ */
+string[string] legoEnvironment(const Config cfg) {
+  auto env = environment.toAA;
+  foreach (key, value; cfg.dnsEnv)
+    env[key] = value;
+  return env;
 }
 
 /// 构造 lego 命令行；独立成函数以便测试续期参数不会漏掉域名和 challenge。

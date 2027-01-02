@@ -113,8 +113,7 @@ EOF
 chmod +x "$hooks"/*.sh
 
 cat > "$base/lecert.conf" <<EOF
-domain = example.com
-wildcard = true
+domain = *.example.com
 email = admin@example.com
 provider = alidns
 renew_days = 30
@@ -177,13 +176,16 @@ LEGO_ARGS_LOG="$tmp/apply2.args" "$lecert" --config "$base/lecert.conf" apply
 [[ ! -f "$tmp/apply2.args" ]]
 [[ "$(wc -l < "$tmp/reload.log")" == "1" ]]
 
-LEGO_ARGS_LOG="$tmp/renew.args" "$lecert" --config "$base/lecert.conf" renew
-diff -u "$tmp/renew.expected" "$tmp/renew.args"
-[[ "$(wc -l < "$tmp/reload.log")" == "2" ]]
+# 未进入续期窗口时 renew 不调用 lego，只保证 PEM 与钩子一致
+LEGO_ARGS_LOG="$tmp/renew.args" "$lecert" --config "$base/lecert.conf" renew > "$tmp/notdue.out"
+grep -Fq 'not due for renewal within 30 days' "$tmp/notdue.out"
+[[ ! -f "$tmp/renew.args" ]]
+[[ "$(wc -l < "$tmp/reload.log")" == "1" ]]
 
 "$lecert" --config "$base/lecert.conf" status > "$tmp/status.out"
 grep -Fq 'key pair:       match' "$tmp/status.out"
 grep -Fq 'SAN:            *.example.com, example.com' "$tmp/status.out"
+grep -Fq "acme server:    Let's Encrypt (lego default)" "$tmp/status.out"
 grep -Fq 'deploy state:   in sync' "$tmp/status.out"
 grep -Fq '(2 scripts)' "$tmp/status.out"
 "$lecert" --config "$base/lecert.conf" doctor > "$tmp/doctor.out"
@@ -195,7 +197,7 @@ rm -f "$digest_file"
 "$lecert" --config "$base/lecert.conf" deploy > "$tmp/recover.out"
 grep -Fq 'PEM unchanged; ran 2 deploy hooks to match the currently deployed certificate' \
   "$tmp/recover.out"
-[[ "$(wc -l < "$tmp/reload.log")" == "3" ]]
+[[ "$(wc -l < "$tmp/reload.log")" == "2" ]]
 
 # 钩子失败时命令必须失败，且不记录摘要（下次重试）
 rm -f "$digest_file"
@@ -216,7 +218,7 @@ cp "$tmp/20-reload.sh.bak" "$hooks/20-reload.sh"
 chmod +x "$hooks/20-reload.sh"
 "$lecert" --config "$base/lecert.conf" deploy > "$tmp/retry.out"
 grep -Fq 'PEM unchanged; ran 2 deploy hooks' "$tmp/retry.out"
-[[ "$(wc -l < "$tmp/reload.log")" == "4" ]]
+[[ "$(wc -l < "$tmp/reload.log")" == "3" ]]
 
 # 没有钩子时只记录摘要，不报错
 mv "$hooks" "$tmp/hooks.bak"
@@ -235,6 +237,13 @@ LEGO_ARGS_LOG="$tmp/apply-due.args" "$lecert" --config "$base/lecert.conf" apply
 grep -Fq 'renewal window' "$tmp/due.out"
 [[ ! -f "$tmp/apply-due.args" ]]
 
+# 进入窗口后 renew 才真正调用 lego，并把新证书部署下去
+LEGO_ARGS_LOG="$tmp/renew-due.args" "$lecert" --config "$base/lecert.conf" renew \
+  > "$tmp/renew-due.out"
+grep -Fq 'inside the 30-day renewal window' "$tmp/renew-due.out"
+diff -u "$tmp/renew.expected" "$tmp/renew-due.args"
+[[ "$(wc -l < "$tmp/reload.log")" == "5" ]]
+
 # PATH 中的 lego 不是 4.x 时，启动预检查必须拒绝
 if PATH="$tmp/bin5:$PATH" LEGO_ARGS_LOG="$tmp/lego5.args" \
     "$lecert" --config "$base/lecert.conf" renew > /dev/null 2> "$tmp/lego5.err"; then
@@ -250,6 +259,13 @@ if PATH="$tmp/binoldssl:$PATH" \
   exit 1
 fi
 grep -Fq 'OpenSSL 3.0 or newer is required' "$tmp/oldssl.err"
+
+# 让证书重新进入续期窗口：下面的失败与锁冲突用例需要 renew 真正调用 lego
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  -keyout "$base/lego/certificates/example.com.key" \
+  -out "$base/lego/certificates/example.com.crt" \
+  -days 5 -subj "/CN=example.com" \
+  -addext "subjectAltName=DNS:example.com,DNS:*.example.com" 2>/dev/null
 
 # 续期失败后 status 只刷新观测值，不覆盖 last_success
 success_before="$(sed -n 's/^last_success_unix=//p' "$status_file")"

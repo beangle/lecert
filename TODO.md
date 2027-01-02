@@ -16,8 +16,8 @@
 
 - [ ] 修复 `lecert --version` / `lecert -v`：当前被 `getopt` 提前拒绝并以 2 退出，`src/lecert/main.d` 中的判断不可达。
 - [ ] 修复空 `reload_command` 的结果：`reloadHaproxy` 直接返回，但 `deploy` 仍返回 `reloaded=true`，会错误打印“HAProxy reloaded”。
-- [ ] 收紧 `renew_days` 上限：当前允许 1..90，设到 89/90 时接近 90 天有效期的证书几乎每次都会触发续期，容易撞 ACME 限额。
-- [ ] 处理 SAN 变更：lego `renew` 默认会合并旧证书域名，关闭 `wildcard` 不会自动移除 `*.example.com`；增加 `--force-cert-domains` 选项或明确要求重新签发。
+- [x] 收紧 `renew_days` 范围：默认 15，限制 3..30，避免接近有效期上限时每次运行都触发续期。
+- [ ] 处理 SAN 变更：lego `renew` 默认会合并旧证书域名，把 `domain` 从 `*.example.com` 改回 `example.com` 不会自动移除 `*.example.com`；增加 `--force-cert-domains` 选项或明确要求重新签发。
 - [ ] 配置安全校验：root 服务会执行配置中的 `reload_command`，加载配置时应校验文件为 root 所有且非 group/world 可写；固定 lego 绝对路径并确保 `lego_path` 为 0700。
 - [ ] HAProxy 兼容性：当前强制 `0600`，若 HAProxy 以非 root 用户运行会读不到证书；同时 `haproxy -c -f` 只覆盖单配置文件。增加证书 owner/mode 配置及额外校验参数/多 `-f` 支持。
 - [ ] 多证书与额外 SAN：当前仅支持一个 base domain 加可选 wildcard，systemd 也是单实例。按需增加多域名配置与 `lecert@.service` 模板。

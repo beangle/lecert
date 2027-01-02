@@ -1,4 +1,4 @@
-# lecert configuration. Keep this file 0640 root:root.
+# lecert configuration. This file may contain DNS credentials: keep it 0600 root:root.
 # Aliyun ECS credentials are provided by the instance RAM role, not here.
 #
 # This file only carries what differs per environment. Everything else is
@@ -17,14 +17,23 @@
 # External tools are not configured: `openssl` (3.0+) and `lego` (4.x) are
 # looked up in PATH and their versions are checked on every run.
 
-domain = example.com
-# wildcard = true also requests *.example.com (one level below the domain).
-wildcard = true
+# The certificate always covers the base domain. Write `*.example.com` here to
+# also request the one-level wildcard; `example.com` alone issues a plain
+# single-name certificate. The PEM below is named after the base domain.
+domain = *.example.com
 email = admin@example.com
+# DNS provider code understood by lego. Credentials go here as
+# `<provider>.NAME = value`, e.g. alidns.ALICLOUD_RAM_ROLE = lego, and are
+# passed to lego only, so switching providers never touches the systemd units.
 provider = alidns
+# alidns.ALICLOUD_RAM_ROLE = lego
+# alidns.ALICLOUD_ACCESS_KEY = LTAI...
+# alidns.ALICLOUD_SECRET_KEY = ...
 
-# Optional ACME directory override, e.g. the Let's Encrypt staging one.
-# lego_server = https://acme-staging-v02.api.letsencrypt.org/directory
+# ACME provider: an alias (letsencrypt, letsencrypt-staging, buypass, zerossl,
+# google) or a full https:// directory URL. Leave it out for Let's Encrypt
+# production, which is lego's default.
+# lego_server = letsencrypt-staging
 
-# Keep renew_days <= 30 to avoid renewing on every timer run.
-renew_days = 30
+# Days before expiry at which `renew` reissues the certificate (3..30).
+renew_days = 15

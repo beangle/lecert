@@ -67,14 +67,32 @@ Attach it to the ECS instance and verify the metadata service:
 curl http://100.100.100.200/latest/meta-data/ram/security-credentials/
 ```
 
+Give the credentials to lego from the config file, not the unit:
+
+```ini
+provider = alidns
+alidns.ALICLOUD_RAM_ROLE = lego
+```
+
+Every key of the form `<provider>.NAME = value` is stripped of its prefix and
+exported to the lego child process only — never to the deploy hooks, and never
+printed (`status`/`doctor` list the variable names, not the values). Long-lived
+credentials work the same way (`alidns.ALICLOUD_ACCESS_KEY = ...`,
+`alidns.ALICLOUD_SECRET_KEY = ...`, or their `_FILE` variants). A key whose
+prefix does not match `provider` is a configuration error, so stale credentials
+cannot silently survive a provider switch, and the systemd units stay untouched.
+Because the file now holds a secret, keep `/etc/lecert/<instance>.conf` at
+`0600` (lecert enforces root ownership and no group/other write access).
+
 ## 3. Configure
 
 ```bash
-install -Dm640 lecert.conf.example /etc/lecert/lecert.conf
+install -Dm600 lecert.conf.example /etc/lecert/lecert.conf
 install -d -m755 /etc/lecert/renewal-hooks
 ```
 
-Edit the domain and email. Do not put AccessKeys in this file. When running as
+Edit the domain and email; DNS credentials go here too, as
+`<provider>.NAME = value` (section 2). When running as
 root, `lecert.conf` must be owned by `root:root` and not group/world writable.
 The lego state directory (`/etc/lecert/lego`) is enforced to `0700`.
 
@@ -94,7 +112,7 @@ the systemd unit.
 lecert apply|renew
   ├─ 1 preflight          openssl 3.0+ and lego 4.x, from PATH          (no credentials)
   ├─ 2 lock               flock on state/lecert.lock                     (no credentials)
-  ├─ 3 config             /etc/lecert/<instance>.conf, root-owned 0640   (root)
+  ├─ 3 config             /etc/lecert/<instance>.conf, root-owned 0600   (root)
   ├─ 4 lego run|renew ──→ ACME directory over HTTPS
   │                       · account key: generated locally on first use  (lego/accounts)
   │                       · identity: --email + --accept-tos             (no secret)
@@ -114,8 +132,8 @@ lecert apply|renew
 | 2 | Lock | lecert | none | `state/lecert.lock` |
 | 3 | Config | lecert | root; `lecert.conf` must be `root:root` and not group/world writable | `/etc/lecert/<instance>.conf` |
 | 4a | ACME account | lego | account private key generated locally; no operator input | `lego/accounts/` (dir `0700`) |
-| 4b | ACME transport | lego | HTTPS to `lego_server` (default: Let's Encrypt production); TOS accepted by `--accept-tos` | — |
-| 4c | DNS-01 write | lego → AliDNS | `ALICLOUD_RAM_ROLE=lego` (STS token from the ECS metadata service) **or** `ALICLOUD_ACCESS_KEY`/`ALICLOUD_SECRET_KEY`; policy from section 2 | systemd `Environment=`; never the config file |
+| 4b | ACME transport | lego | HTTPS to `lego_server` (alias such as `letsencrypt`, `letsencrypt-staging`, `buypass`, or a directory URL; default: Let's Encrypt production); TOS accepted by `--accept-tos` | — |
+| 4c | DNS-01 write | lego → AliDNS | `ALICLOUD_RAM_ROLE=lego` (STS token from the ECS metadata service) **or** `ALICLOUD_ACCESS_KEY`/`ALICLOUD_SECRET_KEY`; policy from section 2 | `lecert.conf` keys `<provider>.NAME`, injected into the lego process only |
 | 4d | Challenge validation | Let's Encrypt | none on this host; the CA resolves `_acme-challenge.<domain>` in **public** DNS | — |
 | 5 | Certificate checks + PEM | lecert | none beyond root (`openssl x509 -dateopt iso_8601`) | `live/<domain>.pem` `0600` |
 | 6 | Deploy hooks | lecert → root | root; each hook brings its own requirements (write into `/etc/haproxy/certs`, `systemctl reload`, `scp`, …) | `renewal-hooks/*.sh` |
@@ -128,8 +146,9 @@ Credential summary:
   new account (subject to CA rate limits).
 - **The only external secret is DNS access.** For `provider = alidns` that is
   the ECS RAM role (preferred, no key material on disk) or a restricted RAM
-  user's AK/SK exported into the unit. Credentials are per provider name, so
-  switching `provider` also means switching which variables the unit exports.
+  user's AK/SK; both live in `lecert.conf` as `<provider>.NAME = value`, which is
+  why that file must be `0600`. Credentials are prefixed per provider, so
+  switching `provider` means re-prefixing those keys, never editing the service.
 - **Everything else is local root authority**: writing `/etc/lecert`, reading
   the key, running hooks. Hooks that distribute the certificate to a service
   user (e.g. `install -o haproxy -m 640`) make that decision themselves, which
@@ -163,8 +182,13 @@ lego --path /etc/lecert/lego --email <email> --dns alidns --accept-tos \
      -d example.com -d *.example.com run
 ```
 
+The example above is for `domain = *.example.com`; with `domain = example.com`
+the `-d *.example.com` argument is not passed. lego names the resulting files
+after the base domain, which is also how lecert derives `live/example.com.pem`.
+
 Then it validates the certificate/key pair, merges key + chain into
-`/etc/lecert/live/<domain>.pem`, and runs the deploy hooks in file name order.
+`/etc/lecert/live/<base domain>.pem`, and runs the deploy hooks in file name
+order.
 
 ## 6. Renewal
 
@@ -172,29 +196,38 @@ Then it validates the certificate/key pair, merges key + chain into
 systemctl enable --now lecert-renew.timer
 ```
 
-`lecert renew` runs lego's renewal command with `--days <renew_days>` and
-`--no-random-sleep` (the systemd timer already randomizes the schedule), then
-deploys the result. If the combined PEM is unchanged and the last successful
-deploy digest matches, the hooks are not run again.
+`lecert renew` decides from the certificate itself: it reads the expiry date
+with `openssl` and only calls lego when the remaining lifetime is within
+`renew_days`. Outside that window it skips lego entirely (no ACME traffic) and
+only re-asserts the merged PEM and the deploy hooks, so a daily timer run is a
+cheap no-op. Inside the window it runs lego's renewal command with
+`--days <renew_days>` and `--no-random-sleep` (the systemd timer already
+randomizes the schedule), then deploys the result. If the combined PEM is
+unchanged and the last successful deploy digest matches, the hooks are not run
+again.
 
 ```text
 lego --path /etc/lecert/lego --email <email> --dns alidns --accept-tos \
      -d example.com -d *.example.com renew --days <renew_days> --no-random-sleep
 ```
 
-`renew_days` is limited to 1..30 to avoid triggering renewal on every daily run.
+When the certificate is missing or invalid, `renew` uses `lego run` instead of
+`lego renew`. `renew_days` is the safety margin for retrying a failed renewal
+before the certificate expires: it defaults to 15 and is limited to 3..30.
 
 ### Changing SANs
 
 lego `renew` merges old certificate domains by default. To remove a domain such
-as `*.example.com` after setting `wildcard = false`, run:
+as `*.example.com` after changing `domain = *.example.com` back to
+`domain = example.com`, run:
 
 ```bash
 lecert --config /etc/lecert/lecert.conf renew --force-cert-domains
 ```
 
 This passes `--force-cert-domains` to lego and forces a new certificate with
-exactly the configured domains (`domain`, plus `*.domain` when `wildcard = true`).
+exactly the configured domains (`domain`, which already carries the `*.` prefix
+when the wildcard is requested).
 
 ## 7. Validation
 
@@ -236,10 +269,10 @@ Staging certificates are not trusted by browsers. Keep the throwaway staging
 hook minimal (copy the PEM and run `haproxy -c`) if the goal is only to verify
 ACME and DNS handling.
 
-The script sets `lego_server` to the Let's Encrypt staging directory in the
-generated config (lego has no `LEGO_SERVER` environment variable, so relying on
-the environment would silently hit production). Override it with
-`LECERT_STAGING_LEGO_SERVER` and the binary path with `LECERT_STAGING_LEGO`.
+The script sets `lego_server = letsencrypt-staging` in the generated config
+(lego has no `LEGO_SERVER` environment variable, so relying on the environment
+would silently hit production). Override it with `LECERT_STAGING_LEGO_SERVER`
+(an alias or a URL) and the binary path with `LECERT_STAGING_LEGO`.
 
 ### After deployment
 
@@ -282,8 +315,8 @@ Because each instance keeps its deploy hooks in the shared
 on `$LECERT_DOMAIN` (or `$LECERT_CONFIG`) and exit 0 for the others.
 
 Each config issues one certificate for one base domain, plus `*.domain` when
-`wildcard = true`. A second, unrelated domain needs its own instance (its own
-`/etc/lecert/<instance>.conf`).
+`domain` is written with the `*.` prefix. A second, unrelated domain needs its
+own instance (its own `/etc/lecert/<instance>.conf`).
 
 ## 9. Release artifacts
 

@@ -10,4 +10,5 @@ User=root
 UMask=0077
 TimeoutStartSec=20min
 ExecStart=/usr/local/bin/lecert --config /etc/lecert/%i.conf renew
-Environment=ALICLOUD_RAM_ROLE=lego
+# DNS credentials live in %i.conf as <provider>.NAME = value;
+# this unit stays unchanged when the provider changes.
