@@ -321,18 +321,19 @@ own instance (its own `/etc/lecert/<instance>.conf`).
 ## 9. Release artifacts
 
 `scripts/release.sh` builds the executable, generates `SHA256SUMS`, packages
-`dist/lecert-<version>.tar.gz` with its `.sha256`, and optionally creates a
-`v<version>` git tag (`TAG=1`). The version comes from `dub.json`, not from a
-hardcoded string. LDC builds dynamically link `libphobos` and `libdruntime`;
-either install the matching runtime on target hosts or produce a static build
-with `-linker=bfd --linker-gc-sections` / a statically linked LDC toolchain and
-verify with `ldd target/lecert`.
+`target/release/lecert-<version>.tar.gz` with its `.sha256`, and optionally
+creates a `v<version>` git tag (`TAG=1`). The version comes from `dub.json`, not
+from a hardcoded string. LDC builds dynamically link `libphobos` and
+`libdruntime`; either install the matching runtime on target hosts or produce a
+static build with `-linker=bfd --linker-gc-sections` / a statically linked LDC
+toolchain and verify with `ldd target/lecert`.
 
 `scripts/build_rpm.sh` and `scripts/build_deb.sh` produce native packages in
 `target/` using the same version and release build. Both install the binary at
-`/usr/bin/lecert`, create `/etc/lecert/renewal-hooks` if absent, and generate
-`/etc/lecert/lecert.conf` (`0600`) only when absent; existing configuration and
-hooks are untouched during upgrades and removals. See
+`/usr/bin/lecert`, install the single-instance systemd units, create
+`/etc/lecert/renewal-hooks` if absent, and generate `/etc/lecert/lecert.conf`
+(`0600`) only when absent; existing configuration and hooks are untouched during
+upgrades and removals. See
 [`scripts/README.md`](../scripts/README.md) for package prerequisites and layout.
 
 ## Failure behavior

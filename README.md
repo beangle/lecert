@@ -199,13 +199,14 @@ To build native packages instead:
 Packages install `/usr/bin/lecert`, create `/etc/lecert/renewal-hooks` if
 absent, and generate `/etc/lecert/lecert.conf` (`0600`) only when it is missing;
 both are preserved on upgrade and removal. The packages install the systemd
-units without enabling the timer; configure the file and run
+units for the single default instance without enabling the timer; configure the
+file and run
 `systemctl enable --now lecert-renew.timer` afterwards. See
 [scripts/README.md](scripts/README.md) for build prerequisites and details.
 
-Use the `lecert-renew@<name>.service`/`.timer` template plus
-`/etc/lecert/<name>.conf` to run more than one certificate on a host; failures
-are reported through the matching `lecert-fail@<name>.service`.
+For more than one certificate, install the `lecert-renew@.service`,
+`lecert-renew@.timer` and `lecert-fail@.service` templates from the source tree
+plus `/etc/lecert/<name>.conf`.
 
 Initial request:
 

@@ -9,7 +9,7 @@ lecert_prepare_release_build() {
   echo "lecert: removing build artifacts from target/ ..."
   mkdir -p "$root/target"
   find "$root/target" -mindepth 1 -maxdepth 1 \
-    ! -name '*.rpm' ! -name '*.deb' -exec rm -rf -- {} +
+    ! -name '*.rpm' ! -name '*.deb' ! -name 'release' -exec rm -rf -- {} +
   echo "lecert: dub build --build=release-nobounds --compiler=ldc2"
   dub build --build=release-nobounds --compiler=ldc2
 }

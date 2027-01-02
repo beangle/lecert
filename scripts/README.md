@@ -5,7 +5,7 @@
 | `build_rpm.sh` | Build a binary RPM under `target/` (requires `rpmbuild >= 4.14`, `fakeroot`, `rpm`, `dub`, `ldc2`) |
 | `build_deb.sh` | Build a binary DEB under `target/` (requires `dpkg-deb`, `fakeroot`, `dub`, `ldc2`) |
 | `build_common.sh` | Shared clean release build, version lookup and command checks |
-| `release.sh` | Build the standalone tarball under `dist/` |
+| `release.sh` | Build the standalone tarball under `target/release/` |
 | `verify-local.sh` | Local end-to-end verification without cloud credentials |
 | `verify-staging.sh` | Real ACME staging verification |
 
@@ -17,8 +17,8 @@ Build commands:
 ```
 
 Both package scripts perform a clean full build. Each run does `dub clean`,
-removes build/staging artifacts from `target/` while
-preserving existing `.rpm`/`.deb` outputs, and rebuilds with
+removes build/staging artifacts from `target/` while preserving existing
+`.rpm`/`.deb` outputs and `target/release/`, and rebuilds with
 `dub build --build=release-nobounds --compiler=ldc2`.
 
 The package version comes from `dub.json`, matching `lecert version` and
@@ -31,7 +31,9 @@ Package layout:
 
 - `/usr/bin/lecert`
 - `/usr/share/lecert/lecert.conf.default`
-- `/usr/lib/systemd/system/lecert-*.service` and `lecert-renew*.timer`
+- `/usr/lib/systemd/system/lecert-fail.service`
+- `/usr/lib/systemd/system/lecert-renew.service`
+- `/usr/lib/systemd/system/lecert-renew.timer`
 
 The first install creates `/etc/lecert/renewal-hooks` if absent and generates
 `/etc/lecert/lecert.conf` (`0600`) from the default template only when it does

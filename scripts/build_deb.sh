@@ -45,7 +45,10 @@ install -m 0755 "$LECERT_HOME/target/lecert" "$PKGDIR/usr/bin/lecert"
 strip --strip-unneeded "$PKGDIR/usr/bin/lecert"
 install -m 0644 "$LECERT_HOME/lecert.conf.example" \
   "$PKGDIR/usr/share/lecert/lecert.conf.default"
-install -m 0644 "$LECERT_HOME"/systemd/*.service "$LECERT_HOME"/systemd/*.timer \
+install -m 0644 \
+  "$LECERT_HOME/systemd/lecert-fail.service" \
+  "$LECERT_HOME/systemd/lecert-renew.service" \
+  "$LECERT_HOME/systemd/lecert-renew.timer" \
   "$PKGDIR/usr/lib/systemd/system/"
 
 cat > "$PKGDIR/DEBIAN/control" <<EOF

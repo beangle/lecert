@@ -88,7 +88,10 @@ install -m 0755 "$LECERT_HOME/target/lecert" "$STAGE/usr/bin/lecert"
 strip --strip-unneeded "$STAGE/usr/bin/lecert"
 install -m 0644 "$LECERT_HOME/lecert.conf.example" \
   "$STAGE/usr/share/lecert/lecert.conf.default"
-install -m 0644 "$LECERT_HOME"/systemd/*.service "$LECERT_HOME"/systemd/*.timer \
+install -m 0644 \
+  "$LECERT_HOME/systemd/lecert-fail.service" \
+  "$LECERT_HOME/systemd/lecert-renew.service" \
+  "$LECERT_HOME/systemd/lecert-renew.timer" \
   "$STAGE/usr/lib/systemd/system/"
 
 RPM_DATE="$(LC_ALL=C date '+%a %b %d %Y')"
@@ -141,11 +144,8 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %dir %attr(0755,root,root) /usr/share/lecert
 %attr(0644,root,root) /usr/share/lecert/lecert.conf.default
 %attr(0644,root,root) /usr/lib/systemd/system/lecert-fail.service
-%attr(0644,root,root) /usr/lib/systemd/system/lecert-fail@.service
 %attr(0644,root,root) /usr/lib/systemd/system/lecert-renew.service
-%attr(0644,root,root) /usr/lib/systemd/system/lecert-renew@.service
 %attr(0644,root,root) /usr/lib/systemd/system/lecert-renew.timer
-%attr(0644,root,root) /usr/lib/systemd/system/lecert-renew@.timer
 
 %changelog
 ${changes}
