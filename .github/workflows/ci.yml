@@ -63,7 +63,7 @@ jobs:
           ./target/lecert --config "$base/lecert.conf" doctor
       - name: Verify systemd units
         run: |
-          sudo install -Dm755 target/lecert /usr/local/bin/lecert
+          sudo install -Dm755 target/lecert /usr/bin/lecert
           sudo install -Dm600 lecert.conf.example /etc/lecert/lecert.conf
           sudo install -Dm644 systemd/*.service systemd/*.timer /etc/systemd/system/
           systemd-analyze verify /etc/systemd/system/lecert-renew.service \

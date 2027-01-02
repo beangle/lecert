@@ -4,7 +4,7 @@ set -euo pipefail
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_dir"
 
-# 严格模式：缺少 OpenSSL 3.x 等依赖时不要静默跳过用例。
+# 严格模式：缺少 OpenSSL 3.0+ 等依赖时不要静默跳过用例。
 export LECERT_TEST_STRICT=1
 dub test --force --compiler=ldc2
 dub build --force --build=release-nobounds --compiler=ldc2
@@ -189,7 +189,7 @@ grep -Fq "acme server:    Let's Encrypt (lego default)" "$tmp/status.out"
 grep -Fq 'deploy state:   in sync' "$tmp/status.out"
 grep -Fq '(2 scripts)' "$tmp/status.out"
 "$lecert" --config "$base/lecert.conf" doctor > "$tmp/doctor.out"
-grep -Fq 'openssl:        OpenSSL 3.' "$tmp/doctor.out"
+grep -Eq 'openssl: +OpenSSL ([3-9]|[1-9][0-9]+)\.' "$tmp/doctor.out"
 grep -Fq 'lego version:   4.35.2' "$tmp/doctor.out"
 
 # 摘要丢失时自动补跑部署钩子

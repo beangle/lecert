@@ -80,7 +80,7 @@ string ensureOpenssl(const Config cfg) {
   auto major = opensslMajor(output);
   if (major < 3)
     throw new CertException("OpenSSL 3.0 or newer is required (found '" ~ output
-        ~ "'); lecert parses 'openssl x509 -dateopt iso_8601' - install OpenSSL 3.x "
+        ~ "'); lecert parses 'openssl x509 -dateopt iso_8601' - install OpenSSL 3.0+ "
         ~ "and make sure it comes first in PATH");
   return output;
 }

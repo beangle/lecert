@@ -8,7 +8,7 @@ an actionable error otherwise. All external commands run under built-in timeouts
 (lego, openssl checks and deploy hooks).
 
 On hosts that only ship OpenSSL 1.1.1 (CentOS 7/RHEL 8/Aliyun Linux 2), install
-OpenSSL 3.x in parallel and put its directory first in `PATH`, e.g.
+OpenSSL 3.0+ in parallel and put its directory first in `PATH`, e.g.
 `/opt/openssl3/bin`; the same applies to a lego binary outside the default
 `PATH`. For systemd, add `Environment=PATH=/opt/openssl3/bin:/usr/local/bin:/usr/bin:/bin`
 to the unit. `lecert` never falls back to parsing `-enddate`, so a clear startup
@@ -245,8 +245,8 @@ The script checks `--version`, `apply`/`renew` arguments, PEM merging and
 permissions, apply idempotency (including a certificate already inside the
 renewal window), `status`/`doctor`, lock contention, deploy hook execution and
 ordering, hook failure/retry, digest recovery, the no-hooks case, `lego 4.x`
-enforcement and the OpenSSL 3.0 gate. It runs `dub test` with
-`LECERT_TEST_STRICT=1`, so a missing OpenSSL 3.x fails instead of skipping.
+enforcement and the OpenSSL 3.0+ gate. It runs `dub test` with
+`LECERT_TEST_STRICT=1`, so a missing OpenSSL 3.0+ fails instead of skipping.
 
 ### Staging ACME end-to-end
 
@@ -327,6 +327,13 @@ hardcoded string. LDC builds dynamically link `libphobos` and `libdruntime`;
 either install the matching runtime on target hosts or produce a static build
 with `-linker=bfd --linker-gc-sections` / a statically linked LDC toolchain and
 verify with `ldd target/lecert`.
+
+`scripts/build_rpm.sh` and `scripts/build_deb.sh` produce native packages in
+`target/` using the same version and release build. Both install the binary at
+`/usr/bin/lecert`, create `/etc/lecert/renewal-hooks` if absent, and generate
+`/etc/lecert/lecert.conf` (`0600`) only when absent; existing configuration and
+hooks are untouched during upgrades and removals. See
+[`scripts/README.md`](../scripts/README.md) for package prerequisites and layout.
 
 ## Failure behavior
 

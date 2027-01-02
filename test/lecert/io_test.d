@@ -20,8 +20,8 @@ import lecert.io : ensureFileMode, readFileIfExists, secureWrite;
 import test.lecert.testutil : TestEnv;
 
 import std.algorithm : canFind;
-import std.file : SpanMode, dirEntries, exists, readText, write;
-import std.path : buildPath;
+import std.file : SpanMode, dirEntries, exists, mkdirRecurse, readText, write;
+import std.path : buildPath, dirName;
 
 version (Posix) {
   import core.sys.posix.sys.stat : stat, stat_t;
@@ -64,6 +64,7 @@ version (Posix) {
 
     auto victim = buildPath(env.root, "victim");
     auto target = buildPath(env.root, "certs", "site.pem");
+    mkdirRecurse(dirName(target));
     write(victim, "original");
     assert(symlink(toStringz(victim), toStringz(target)) == 0);
     secureWrite(target, "replacement", -1, -1, 0x180);

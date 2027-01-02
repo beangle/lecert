@@ -21,13 +21,12 @@ import lecert.proc : CommandResult, runCommand;
 
 import core.time : seconds;
 import std.array : join, split;
-import std.algorithm : startsWith;
 import std.conv : to;
 import std.file : exists, mkdirRecurse, rmdirRecurse, tempDir, write;
 import std.path : buildPath, dirName, isAbsolute;
 import std.process : environment;
 import std.stdio : writeln;
-import std.string : replace, strip;
+import std.string : indexOf, replace, strip;
 import std.uuid : randomUUID;
 
 version (Posix) {
@@ -39,7 +38,7 @@ version (Posix) {
  * 测试环境依赖的探测。
  *
  * 证书相关用例需要 OpenSSL 3.0+：生产代码只通过 PATH 调用 `openssl`，因此
- * 找到 3.x 后会把其所在目录放到 PATH 最前面（`LECERT_OPENSSL` 可指定具体
+ * 找到 3.0+ 后会把其所在目录放到 PATH 最前面（`LECERT_OPENSSL` 可指定具体
  * 二进制）。找不到时用例会打印 SKIP 并跳过；设置 `LECERT_TEST_STRICT=1`
  * 可把跳过变成失败，CI 用它在缺少依赖时暴露问题。Windows 上还需要 Git for
  * Windows 提供的 `sh`/`true`/`false`/`sleep`，其 `usr\bin` 会被加入 PATH。
@@ -81,16 +80,16 @@ private string gitUsrBin() {
   return "";
 }
 
-/// 返回可用的 OpenSSL 3.x 路径；找不到时返回空串。找到时同时修正 PATH。
+/// 返回可用的 OpenSSL 3.0+ 路径；找不到时返回空串。找到时同时修正 PATH。
 string findOpenssl() {
   if (opensslProbed)
     return cachedOpenssl;
   opensslProbed = true;
   prepareTools();
   foreach (candidate; opensslCandidates())
-    if (isOpenSsl3(candidate)) {
+    if (isSupportedOpenssl(candidate)) {
       cachedOpenssl = candidate;
-      // 生产代码执行的是 PATH 里的 `openssl`，测试必须让 PATH 指向 3.x。
+      // 生产代码执行的是 PATH 里的 `openssl`，测试必须让 PATH 指向 3.0+。
       if (isAbsolute(candidate))
         prependPath(dirName(candidate));
       break;
@@ -114,7 +113,7 @@ private string[] opensslCandidates() {
   return result;
 }
 
-private bool isOpenSsl3(string path) {
+private bool isSupportedOpenssl(string path) {
   CommandResult result;
   try
     result = runCommand([path, "version"], 20.seconds);
@@ -123,7 +122,15 @@ private bool isOpenSsl3(string path) {
   if (result.timedOut || result.status != 0)
     return false;
   auto words = strip(result.output).split;
-  return words.length >= 2 && words[0] == "OpenSSL" && words[1].startsWith("3.");
+  if (words.length < 2 || words[0] != "OpenSSL")
+    return false;
+  auto versionText = words[1];
+  auto dot = versionText.indexOf('.');
+  auto majorText = dot < 0 ? versionText : versionText[0 .. dot];
+  try
+    return majorText.to!int >= 3;
+  catch (Exception)
+    return false;
 }
 
 /// 返回可用的 POSIX shell 路径；找不到时返回空串。
@@ -172,7 +179,7 @@ bool requireOpenssl(string testName) {
   if (findOpenssl().length)
     return true;
   auto message = "SKIP " ~ testName
-      ~ ": OpenSSL 3.0+ not found (install openssl 3.x or set LECERT_OPENSSL)";
+      ~ ": OpenSSL 3.0+ not found (install openssl 3.0+ or set LECERT_OPENSSL)";
   if (environment.get("LECERT_TEST_STRICT") == "1")
     throw new Exception(message);
   writeln(message);

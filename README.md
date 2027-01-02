@@ -14,7 +14,7 @@ It currently targets the lego 4.x CLI (the 4.35 release line) and checks
 support. `openssl` and `lego` are resolved from `PATH` (they are not config
 keys); every command starts with a preflight that checks both exist and that
 `openssl` is 3.0+ and `lego` is 4.x, failing with an actionable error (exit code
-1) otherwise. Install OpenSSL 3.x where it comes first in `PATH` (systemd's
+1) otherwise. Install OpenSSL 3.0+ where it comes first in `PATH` (systemd's
 default `PATH` already includes `/usr/local/bin`).
 
 It deliberately does **not** implement ACME itself:
@@ -81,7 +81,7 @@ not pass to lego yet; Let's Encrypt and Buypass work with `lego_server` alone.
 
 `openssl` (3.0+) and `lego` (4.x) are **not** configured: both are looked up in
 `PATH` and checked at startup. If they live outside the default `PATH` (for
-example OpenSSL 3.x in `/opt/openssl3/bin`, or lego in `/opt/lego`), make that
+example OpenSSL 3.0+ in `/opt/openssl3/bin`, or lego in `/opt/lego`), make that
 directory visible to the service, e.g. `Environment=PATH=/opt/openssl3/bin:/usr/local/bin:/usr/bin:/bin`
 in the systemd unit.
 
@@ -175,7 +175,7 @@ is in [docs/usage.md](docs/usage.md#4-issuance-flow-and-credentials).
 
 ```bash
 dub build --build=release-nobounds --compiler=ldc2
-install -Dm755 target/lecert /usr/local/bin/lecert
+install -Dm755 target/lecert /usr/bin/lecert
 install -Dm600 lecert.conf.example /etc/lecert/lecert.conf
 install -d -m755 /etc/lecert/renewal-hooks
 install -Dm644 systemd/lecert-renew.service systemd/lecert-fail.service \
@@ -188,6 +188,20 @@ systemctl enable --now lecert-renew.timer
 `openssl` (3.0+) and `lego` (4.x) must be reachable through the service's
 `PATH`; verify with `sudo -u root env PATH=/usr/local/bin:/usr/bin:/bin openssl version`
 and `lego --version`, or set `Environment=PATH=...` in the unit.
+
+To build native packages instead:
+
+```bash
+./scripts/build_rpm.sh          # target/lecert-<version>-<release>.x86_64.rpm
+./scripts/build_deb.sh          # target/lecert_<version>-1_amd64.deb
+```
+
+Packages install `/usr/bin/lecert`, create `/etc/lecert/renewal-hooks` if
+absent, and generate `/etc/lecert/lecert.conf` (`0600`) only when it is missing;
+both are preserved on upgrade and removal. The packages install the systemd
+units without enabling the timer; configure the file and run
+`systemctl enable --now lecert-renew.timer` afterwards. See
+[scripts/README.md](scripts/README.md) for build prerequisites and details.
 
 Use the `lecert-renew@<name>.service`/`.timer` template plus
 `/etc/lecert/<name>.conf` to run more than one certificate on a host; failures
@@ -217,7 +231,7 @@ It builds the project, runs the unit tests in strict mode, and uses a fake lego
 executable to verify `--version`, `apply`/`renew` arguments, PEM deployment and
 permissions, apply idempotency (including a due certificate), diagnostics,
 lock contention, deploy hook execution/ordering/failure/retry, digest recovery,
-the no-hooks case, `lego 4.x` enforcement, and the OpenSSL 3.0 gate.
+the no-hooks case, `lego 4.x` enforcement, and the OpenSSL 3.0+ gate.
 
 For a real staging ACME check, see [docs/usage.md](docs/usage.md) and
 `scripts/verify-staging.sh` (staging is selected with the `lego_server` key, so
@@ -231,7 +245,7 @@ Windows with **LDC2** (recommended, e.g. 1.43.0). `dub test` really compiles
 before that fix the test directory was silently excluded and "all unit tests
 passed" meant nothing.
 
-With LDC2 and OpenSSL 3.x available on Windows, run the full local suite:
+With LDC2 and OpenSSL 3.0+ available on Windows, run the full local suite:
 
 ```bash
 export LECERT_OPENSSL=/c/path/to/openssl.exe  # PowerShell: $env:LECERT_OPENSSL="C:\path\to\openssl.exe"
@@ -240,7 +254,7 @@ dub build --force --compiler=ldc2
 dub test --force --compiler=ldc2
 ```
 
-`LECERT_OPENSSL` only tells the tests where OpenSSL 3.x lives: the tests put its
+`LECERT_OPENSSL` only tells the tests where OpenSSL 3.0+ lives: the tests put its
 directory at the front of `PATH`, so the code under test resolves `openssl` the
 same way production does.
 
@@ -249,7 +263,7 @@ What runs on Windows:
 - config parsing/validation, lego argument building and version parsing, SAN and
   timestamp parsing, renewal-window logic, atomic writes, the execution lock,
   and the process runner (exit codes and timeouts).
-- with OpenSSL 3.x on `PATH` or via `LECERT_OPENSSL`: certificate
+- with OpenSSL 3.0+ on `PATH` or via `LECERT_OPENSSL`: certificate
   issuance/parsing, SAN/key-pair/validity checks, and deploy end-to-end tests.
 - POSIX-only code paths (including `flock`, `0700`/`0600` permissions and the
   symlink test) can be compile-checked for Linux with
@@ -259,8 +273,8 @@ What runs on Windows:
 What is skipped on Windows (printed as `SKIP ...`, or failed when
 `LECERT_TEST_STRICT=1`):
 
-- certificate issuance/parsing and deploy end-to-end tests when OpenSSL 3.x is
-  unavailable (`openssl version` must report 3.x).
+- certificate issuance/parsing and deploy end-to-end tests when OpenSSL 3.0+ is
+  unavailable (`openssl version` must report 3.0 or newer).
 - `0700`/`0600` permission assertions and the symlink test are POSIX-only.
 - fake `lego` executables are shell scripts, so `checkLegoVersion`'s process
   test runs on Linux only.
@@ -270,7 +284,7 @@ breaks child-process stdout/stderr capture on Windows (even Phobos' `execute()`
 returns empty output), so OpenSSL detection and deploy hook error output can be
 missing there. Use LDC2 on Windows; this does not affect Linux.
 
-CI (`.github/workflows/ci.yml`) runs the full suite on Ubuntu with OpenSSL 3.x
+CI (`.github/workflows/ci.yml`) runs the full suite on Ubuntu with OpenSSL 3.0+
 and `LECERT_TEST_STRICT=1`.
 
 After installing on a real host, verify the first issuance and the timer path:

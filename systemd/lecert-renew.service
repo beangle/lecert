@@ -9,6 +9,6 @@ Type=oneshot
 User=root
 UMask=0077
 TimeoutStartSec=20min
-ExecStart=/usr/local/bin/lecert --config /etc/lecert/lecert.conf renew
+ExecStart=/usr/bin/lecert --config /etc/lecert/lecert.conf renew
 # DNS credentials live in lecert.conf as <provider>.NAME = value;
 # this unit stays unchanged when the provider changes.

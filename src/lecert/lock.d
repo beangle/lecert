@@ -21,7 +21,7 @@ import std.file : mkdirRecurse;
 import std.path : dirName;
 import std.string : toStringz;
 
-version (Linux) {
+version (linux) {
   import core.stdc.errno : EAGAIN, EWOULDBLOCK, errno;
   import core.sys.linux.sys.file : LOCK_EX, LOCK_NB, LOCK_UN, flock;
   import core.sys.posix.fcntl : O_CLOEXEC, O_CREAT, O_RDWR, open;
@@ -50,7 +50,7 @@ class LockException : Exception {
  * 第二次打开会得到共享冲突错误，语义等价。
  */
 struct RunLock {
-  version (Linux) {
+  version (linux) {
     private int fd = -1;
   }
   version (Windows) {
@@ -61,7 +61,7 @@ struct RunLock {
 
   this(string lockPath) {
     mkdirRecurse(dirName(lockPath));
-    version (Linux) {
+    version (linux) {
       fd = open(toStringz(lockPath), O_CREAT | O_RDWR | O_CLOEXEC, 0x180);
       if (fd < 0)
         throw new LockException("cannot open lock file: " ~ lockPath);
@@ -90,7 +90,7 @@ struct RunLock {
   }
 
   ~this() {
-    version (Linux) {
+    version (linux) {
       if (fd >= 0) {
         flock(fd, LOCK_UN);
         close(fd);
